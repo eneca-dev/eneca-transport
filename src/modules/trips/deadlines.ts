@@ -2,6 +2,7 @@ import 'server-only';
 
 import { DRIVER_CONFIRMATION_MINUTES, RETURN_REPEAT_HOURS } from '@/config/app';
 import { getDb } from '@/config/supabase';
+import { nextNotifyMoment } from '@/modules/notifications/quietHours';
 
 import { noDriverAskUntil } from './askWindow';
 import { isMinskWorkingTime } from './booking';
@@ -53,9 +54,16 @@ interface DueTripRow {
   ends_at: string;
 }
 
-/** Пора ли повторить просьбу о возврате: прошло два часа после планового. */
+/**
+ * Пора ли повторить просьбу о возврате.
+ *
+ * Два часа отсчитываются от момента, когда ушла первая просьба, а не от
+ * планового возврата. Возврат в 19:00 спрашивается в 9:00 следующего дня, и
+ * без этого повтор «через два часа» пришёл бы в ту же минуту, что и первая.
+ */
 function isRepeatDue(endsAt: string, now: number): boolean {
-  return now - new Date(endsAt).getTime() >= RETURN_REPEAT_HOURS * 3_600_000;
+  const first = nextNotifyMoment(new Date(endsAt)).getTime();
+  return now - first >= RETURN_REPEAT_HOURS * 3_600_000;
 }
 
 /**
@@ -193,13 +201,21 @@ async function askAuthorsWithoutDriver(): Promise<number> {
  * Состояние поездки не меняется, поэтому каждый проход найдёт её снова —
  * от повторной отправки защищает занятый ключ `K8:trip:N`.
  *
- * Через `RETURN_REPEAT_HOURS` после планового возврата уходит повтор с другим
+ * Через `RETURN_REPEAT_HOURS` после первой просьбы уходит повтор с другим
  * ключом — один раз. Так в требованиях: «ключи не сданы — через 2 часа
  * повтор», а утром К15 уже и автору, и АХО.
+ *
+ * Вне рабочего времени не спрашиваем: вопрос про одометр ночью или в субботу
+ * человек всё равно отложит. Срок не отменяется, он ждёт рабочего дня.
  */
 async function askAuthorsToReturn(): Promise<number> {
-  const db = getDb();
   const now = Date.now();
+
+  if (!isMinskWorkingTime(new Date(now))) {
+    return 0;
+  }
+
+  const db = getDb();
 
   const { data, error } = await db
     .from('trips')
@@ -236,10 +252,17 @@ async function askAuthorsToReturn(): Promise<number> {
  *
  * Отдельно от поездок без водителя, потому что получатель другой и канал
  * другой. Условие одно: показания одометра ещё нет.
+ *
+ * Рабочее время то же: ночью и в выходные водителю в Telegram не пишем.
  */
 async function askDriversToReturn(): Promise<number> {
-  const db = getDb();
   const now = Date.now();
+
+  if (!isMinskWorkingTime(new Date(now))) {
+    return 0;
+  }
+
+  const db = getDb();
 
   const { data, error } = await db
     .from('trips')

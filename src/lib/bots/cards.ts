@@ -413,10 +413,20 @@ export function cardK8(
   };
 }
 
-/** К5: автору — накануне выезда, 17:00. */
-export function cardK5(trip: TripCardData, departure: string, docsReady: boolean): unknown {
+/**
+ * К5: автору — накануне выезда, 17:00.
+ *
+ * `when` — «Завтра» или «В понедельник»: в пятницу напоминание уходит сразу
+ * о выходных и начале недели, потому что в субботу и воскресенье мы молчим.
+ */
+export function cardK5(
+  trip: TripCardData,
+  when: string,
+  departure: string,
+  docsReady: boolean,
+): unknown {
   return buildCard({
-    title: `Завтра: ${label(trip)}`,
+    title: `${when}: ${label(trip)}`,
     subtitle: subline(trip),
     facts: [
       { title: 'Выезд', value: departure },

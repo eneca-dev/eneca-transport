@@ -6,11 +6,18 @@ import { sendTelegramMessage } from '@/lib/bots/telegram';
 import { messageT3 } from '@/lib/bots/telegramMessages';
 import { OVERDUE_REMINDER_HOUR, REMINDER_EVE_HOUR } from '@/config/app';
 import { getDb } from '@/config/supabase';
-import { formatMoment } from '@/lib/datetime';
+import { formatMoment, formatWhenAhead } from '@/lib/datetime';
 import { listEmployeesByRole } from '@/modules/employees/queries';
 import { deliverOnce } from '@/modules/notifications/outbox';
 
-import { isMinskWeekend, minskDayBounds, minskHour, toMinskDate } from './booking';
+import { nextWorkingStart } from './askWindow';
+import {
+  isMinskWeekend,
+  isMinskWorkingTime,
+  minskDayBounds,
+  minskHour,
+  toMinskDate,
+} from './booking';
 import { tripRef } from './tripLabel';
 import { skipDriverDelivery } from './undelivered';
 
@@ -63,25 +70,37 @@ function toCardData(trip: TripRow): TripCardData {
 }
 
 /**
- * К5 автору и Т3 водителю — накануне выезда после 17:00.
+ * К5 автору и Т3 водителю — накануне выезда, в 17:00 рабочего дня.
  *
- * Выезды ищем на завтрашние минские сутки. Поездка, созданная позже 17:00 на
- * завтра, тоже получит напоминание — следующим же проходом планировщика.
+ * Час ровно, а не «уже 17:00 или позже», как было: планировщик ходит
+ * круглосуточно, и у заявки, заведённой в 23:00 на завтра, напоминание
+ * уходило в 23:00. Водителю вдобавок дважды подряд — Т1 о назначении и Т3
+ * «завтра выезд» с разницей в минуту.
+ *
+ * Поэтому и выезды берём не «завтрашними сутками», а до конца следующего
+ * рабочего дня: в пятницу в 17:00 это суббота, воскресенье и понедельник
+ * целиком, иначе напоминание о поездке в понедельник пришлось бы на вечер
+ * воскресенья.
+ *
+ * Цена решения названа прямо: заявка, заведённая после 17:00 или в выходные,
+ * напоминания накануне не получает. Оно ей и не нужно — карточка о создании
+ * с теми же выездом и машиной пришла несколько минут назад.
  */
 async function remindDayBefore(now: Date): Promise<number> {
-  if (minskHour(now) < REMINDER_EVE_HOUR) {
+  if (isMinskWeekend(now) || minskHour(now) !== REMINDER_EVE_HOUR) {
     return 0;
   }
 
   const db = getDb();
-  const tomorrow = minskDayBounds(new Date(now.getTime() + 24 * 60 * 60 * 1000));
+  const tomorrow = minskDayBounds(new Date(now.getTime() + 24 * 60 * 60 * 1000)).from;
+  const until = minskDayBounds(nextWorkingStart(now)).to;
 
   const { data, error } = await db
     .from('trips')
     .select(SELECT)
     .in('status', ['booked', 'docs_ready'])
-    .gte('starts_at', tomorrow.from.toISOString())
-    .lt('starts_at', tomorrow.to.toISOString())
+    .gte('starts_at', tomorrow.toISOString())
+    .lt('starts_at', until.toISOString())
     .returns<TripRow[]>();
 
   if (error) {
@@ -92,6 +111,7 @@ async function remindDayBefore(now: Date): Promise<number> {
 
   for (const trip of trips) {
     const departure = formatMoment(new Date(trip.starts_at));
+    const when = formatWhenAhead(now, new Date(trip.starts_at));
 
     if (trip.employees) {
       const author = trip.employees;
@@ -109,6 +129,7 @@ async function remindDayBefore(now: Date): Promise<number> {
             author.entra_oid,
             cardK5(
               toCardData(trip),
+              when,
               departure,
               trip.docs_ready_at !== null && !trip.docs_recheck_required,
             ),
@@ -140,6 +161,7 @@ async function remindDayBefore(now: Date): Promise<number> {
             chatId,
             messageT3(
               tripRef(trip),
+              when,
               departure,
               carLabel,
               trip.employees?.display_name ?? null,
@@ -155,48 +177,22 @@ async function remindDayBefore(now: Date): Promise<number> {
 }
 
 /**
- * Оставить только те поездки, по которым К15 ещё ни разу не уходила.
- *
- * Ключ защиты от повтора занимается до отправки, поэтому строка в
- * `notifications` есть у каждой попытки — именно это и нужно: «напоминали
- * хоть раз».
- */
-async function neverRemindedYet(trips: TripRow[]): Promise<TripRow[]> {
-  const { data, error } = await getDb()
-    .from('notifications')
-    .select('trip_id')
-    .eq('template', 'K15')
-    .in(
-      'trip_id',
-      trips.map((trip) => trip.id),
-    )
-    .returns<{ trip_id: number }[]>();
-
-  if (error) {
-    // Проверить не удалось — лучше напомнить лишний раз, чем промолчать о
-    // машине, которая не вернулась.
-    console.error('Не удалось проверить прежние К15', error);
-    return trips;
-  }
-
-  const reminded = new Set((data ?? []).map((row) => row.trip_id));
-  return trips.filter((trip) => !reminded.has(trip.id));
-}
-
-/**
  * К15 автору и АХО — ключи не сданы.
  *
  * Берутся поездки, у которых плановый возврат был раньше начала сегодняшних
  * минских суток: «не сданы до утра» из требований. Напоминаем раз в день,
  * поэтому в ключе дата.
  *
- * В выходной напоминаем только в первый раз. Ключи принимает рецепция, в
- * субботу она закрыта, и повтор просит сделать невозможное — после двух таких
- * К15 перестают читать вообще. Первое напоминание уходит в любой день: «машина
- * не вернулась» — это новость, а не повтор.
+ * В выходные не напоминаем вовсе. Ключи принимает рецепция, в субботу она
+ * закрыта, и напоминание просит сделать невозможное. В понедельник в 9:00
+ * К15 уйдёт — и автору, и АХО.
+ *
+ * Час напоминания совпадает с началом рабочего дня, но проверяется отдельно:
+ * «утром, когда рецепция открылась» — это требование к К15, а не следствие
+ * рабочего времени.
  */
 async function remindOverdue(now: Date): Promise<number> {
-  if (minskHour(now) < OVERDUE_REMINDER_HOUR) {
+  if (!isMinskWorkingTime(now) || minskHour(now) < OVERDUE_REMINDER_HOUR) {
     return 0;
   }
 
@@ -214,8 +210,7 @@ async function remindOverdue(now: Date): Promise<number> {
     throw new Error(`Не удалось найти несданные ключи: ${error.message}`);
   }
 
-  const found = data ?? [];
-  const trips = found.length > 0 && isMinskWeekend(now) ? await neverRemindedYet(found) : found;
+  const trips = data ?? [];
 
   if (trips.length === 0) {
     return 0;

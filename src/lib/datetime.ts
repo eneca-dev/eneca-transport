@@ -38,6 +38,49 @@ export function formatMoment(date: Date): string {
   return `${formatDay(date)} ${formatTime(date)}`;
 }
 
+const isoDay = new Intl.DateTimeFormat('en-CA', {
+  timeZone: APP_TIMEZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+/** Винительный падеж: «в среду», но «во вторник». */
+const AHEAD_WEEKDAY = [
+  'В воскресенье',
+  'В понедельник',
+  'Во вторник',
+  'В среду',
+  'В четверг',
+  'В пятницу',
+  'В субботу',
+];
+
+/**
+ * Начало напоминания о будущем выезде: «Завтра», «В понедельник».
+ *
+ * Слово «завтра» было вписано в К5 и Т3 намертво, пока напоминание уходило
+ * ровно за сутки. Теперь в пятницу в 17:00 оно говорит и о субботе, и о
+ * понедельнике — а «завтра» в понедельничной карточке будет неправдой.
+ *
+ * Считаются минские сутки, а не часы между моментами: выезд через двадцать
+ * часов может быть и завтра, и послезавтра.
+ */
+export function formatWhenAhead(now: Date, moment: Date): string {
+  const from = new Date(`${isoDay.format(now)}T00:00:00Z`);
+  const to = new Date(`${isoDay.format(moment)}T00:00:00Z`);
+  const days = Math.round((to.getTime() - from.getTime()) / 86_400_000);
+
+  if (days <= 0) {
+    return 'Сегодня';
+  }
+  if (days === 1) {
+    return 'Завтра';
+  }
+
+  return AHEAD_WEEKDAY[to.getUTCDay()];
+}
+
 /** «25.11 07:00 – 26.11 19:00» */
 export function formatPeriod(from: Date, to: Date): string {
   return `${formatMoment(from)} – ${formatMoment(to)}`;

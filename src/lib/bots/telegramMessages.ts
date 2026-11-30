@@ -266,12 +266,13 @@ export function messageDriverFreeDay(dayLabel: string): string {
 /** Т3: накануне выезда, 17:00. */
 export function messageT3(
   ref: TripRef,
+  when: string,
   departure: string,
   carLabel: string | null,
   responsible: string | null = null,
 ): string {
   const lines = [
-    `Завтра ${ref.label}.`,
+    `${when} ${ref.label}.`,
     ref.route,
     '',
     `Выезд ${departure}.`,

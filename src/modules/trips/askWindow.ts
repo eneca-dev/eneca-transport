@@ -1,4 +1,4 @@
-import { NO_DRIVER_ASK_HOURS, REMINDER_EVE_HOUR, WORK_DAY_START_HOUR } from '@/config/app';
+import { NO_DRIVER_ASK_HOURS, WORK_DAY_END_HOUR, WORK_DAY_START_HOUR } from '@/config/app';
 
 import {
   fromMinskInput,
@@ -25,6 +25,15 @@ import {
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
+
+/**
+ * Последний час, когда вопрос ещё можно задать.
+ *
+ * Привязан к концу рабочего дня, а не к 17:00 отдельным числом: как только
+ * рабочий день сдвинут, сдвинется и этот час. Внутри него забираются ранние
+ * выезды следующего дня — спросить о них потом будет уже негде.
+ */
+const LAST_ASK_HOUR = WORK_DAY_END_HOUR - 1;
 
 /** Начало следующего рабочего дня по Минску. Выходные пропускаются. */
 export function nextWorkingStart(now: Date): Date {
@@ -54,11 +63,11 @@ export function nextWorkingStart(now: Date): Date {
  * Вне рабочего времени не спрашиваем вовсе: ночью автор спит, а решение
  * «поеду без водителя» требует от него сборов, а не кнопки.
  *
- * В рабочее время берём обычное окно — два часа до выезда. Но вечером берём
- * всё, что выедет до того, как мы сможем спросить снова: иначе ранний выезд
- * провалится в промежуток между концом рабочего дня и своим выездом, и вопрос
- * придёт, когда машина уже должна быть в пути. В пятницу вечером так же
- * забираются выезды субботы, воскресенья и утра понедельника.
+ * В рабочее время берём обычное окно — два часа до выезда. Но в последний час
+ * рабочего дня берём всё, что выедет до того, как мы сможем спросить снова:
+ * иначе ранний выезд провалится в промежуток между концом рабочего дня и
+ * своим выездом, и вопрос придёт, когда машина уже должна быть в пути.
+ * В пятницу так же забираются выезды субботы, воскресенья и утра понедельника.
  */
 export function noDriverAskUntil(now: Date): Date | null {
   if (!isMinskWorkingTime(now)) {
@@ -67,7 +76,7 @@ export function noDriverAskUntil(now: Date): Date | null {
 
   const soon = new Date(now.getTime() + NO_DRIVER_ASK_HOURS * HOUR_MS);
 
-  if (minskHour(now) < REMINDER_EVE_HOUR) {
+  if (minskHour(now) < LAST_ASK_HOUR) {
     return soon;
   }
 
