@@ -434,68 +434,6 @@ export function cardK5(trip: TripCardData, departure: string, docsReady: boolean
   });
 }
 
-/**
- * К6: рецепции — утренняя сводка.
- *
- * Не про одну поездку, поэтому вместо полей — цифры по дню. Открывать по
- * одной карточке на каждую выдачу значит завалить рецепцию с утра.
- *
- * Просроченные при этом названы по имени, а не посчитаны: «просрочено 2»
- * заставляет открыть экран, чтобы понять, о каких машинах речь, а это первое,
- * что рецепция хочет знать с утра.
- */
-export function cardK6(
-  counts: { issues: number; returns: number; overdue: number },
-  overdueLabels: string[] = [],
-): unknown {
-  const body: Record<string, unknown>[] = [
-    {
-      type: 'TextBlock',
-      text: 'Рецепция: что сегодня',
-      weight: 'Bolder',
-      size: 'Medium',
-      wrap: true,
-    },
-    {
-      type: 'FactSet',
-      facts: [
-        { title: 'Выдать', value: String(counts.issues) },
-        { title: 'Принять', value: String(counts.returns) },
-        { title: 'Просрочено', value: String(counts.overdue) },
-      ],
-    },
-  ];
-
-  if (counts.overdue > 0) {
-    const named = overdueLabels.slice(0, 3);
-    const rest = counts.overdue - named.length;
-
-    body.push({
-      type: 'TextBlock',
-      text:
-        named.length > 0
-          ? `Не вернулись: ${named.join(', ')}${rest > 0 ? ` и ещё ${rest}` : ''}.`
-          : 'Есть незакрытые поездки с прошлых дней — они в отдельном списке на экране.',
-      wrap: true,
-      weight: 'Bolder',
-    });
-  }
-
-  return {
-    $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
-    type: 'AdaptiveCard',
-    version: CARD_VERSION,
-    body,
-    actions: [
-      {
-        type: 'Action.OpenUrl',
-        title: 'Открыть экран рецепции',
-        url: screenDeepLink('reception'),
-      },
-    ],
-  };
-}
-
 /** К15: автору и АХО — ключи не сданы. */
 export function cardK15(trip: TripCardData, returnBy: string, odometerIn: boolean): unknown {
   return buildCard({

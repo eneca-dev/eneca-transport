@@ -1,28 +1,23 @@
 import 'server-only';
 
-import { cardK15, cardK5, cardK6 } from '@/lib/bots/cards';
+import { cardK15, cardK5 } from '@/lib/bots/cards';
 import { sendCard } from '@/lib/bots/teamsSender';
 import { sendTelegramMessage } from '@/lib/bots/telegram';
 import { messageT3 } from '@/lib/bots/telegramMessages';
-import {
-  OVERDUE_REMINDER_HOUR,
-  RECEPTION_MORNING_HOUR,
-  REMINDER_EVE_HOUR,
-} from '@/config/app';
+import { OVERDUE_REMINDER_HOUR, REMINDER_EVE_HOUR } from '@/config/app';
 import { getDb } from '@/config/supabase';
 import { formatMoment } from '@/lib/datetime';
 import { listEmployeesByRole } from '@/modules/employees/queries';
 import { deliverOnce } from '@/modules/notifications/outbox';
 
 import { isMinskWeekend, minskDayBounds, minskHour, toMinskDate } from './booking';
-import { tripLabelFrom, tripRef } from './tripLabel';
+import { tripRef } from './tripLabel';
 import { skipDriverDelivery } from './undelivered';
 
 import type { TripCardData } from '@/lib/bots/cards';
 
 /**
- * Напоминания по расписанию: К5 и Т3 накануне выезда, К6 рецепции утром,
- * К15 о несданных ключах.
+ * Напоминания по расписанию: К5 и Т3 накануне выезда, К15 о несданных ключах.
  *
  * Все три привязаны к часу по минскому времени. Планировщик ходит раз в минуту,
  * поэтому условие «уже наступил такой-то час» выполняется весь остаток дня — от
@@ -160,80 +155,6 @@ async function remindDayBefore(now: Date): Promise<number> {
 }
 
 /**
- * К6 рецепции — утренняя сводка. Одна карточка на день, а не на каждую выдачу.
- *
- * Если на день ничего нет и просрочек тоже нет, карточка не отправляется:
- * пустая сводка каждое утро быстро перестаёт читаться.
- */
-async function remindReception(now: Date): Promise<number> {
-  if (minskHour(now) < RECEPTION_MORNING_HOUR) {
-    return 0;
-  }
-
-  const db = getDb();
-  const { to } = minskDayBounds(now);
-  const nowIso = now.toISOString();
-
-  const issues = await db
-    .from('trips')
-    .select('id')
-    .in('status', ['booked', 'docs_ready'])
-    .lt('starts_at', to.toISOString())
-    .returns<{ id: number }[]>();
-
-  const inTrip = await db
-    .from('trips')
-    .select('id, starts_at, ends_at, route')
-    .eq('status', 'in_trip')
-    .returns<{ id: number; starts_at: string; ends_at: string; route: string }[]>();
-
-  if (issues.error || inTrip.error) {
-    throw new Error(
-      `Не удалось собрать сводку рецепции: ${(issues.error ?? inTrip.error)!.message}`,
-    );
-  }
-
-  const overdue = (inTrip.data ?? []).filter((row) => row.ends_at < nowIso);
-
-  const counts = {
-    issues: (issues.data ?? []).length,
-    returns: (inTrip.data ?? []).filter(
-      (row) => row.ends_at >= nowIso && row.ends_at < to.toISOString(),
-    ).length,
-    overdue: overdue.length,
-  };
-
-  if (counts.issues + counts.returns + counts.overdue === 0) {
-    return 0;
-  }
-
-  const day = toMinskDate(now);
-  const recipients = await listEmployeesByRole('reception');
-  const card = cardK6(
-    counts,
-    overdue.map((row) => tripLabelFrom(row.id, row.starts_at, row.ends_at)),
-  );
-
-  for (const person of recipients) {
-    await deliverOnce(
-      {
-        template: 'K6',
-        channel: 'teams',
-        // Сводка не про одну поездку: в журнале отправок она стоит сама по
-        // себе, иначе ссылка на поездку была бы ложью.
-        tripId: null,
-        recipient: { employeeId: person.id },
-        dedupeKey: `K6:${day}:employee:${person.id}`,
-        payload: counts,
-      },
-      () => sendCard(person.id, person.entraOid, card),
-    );
-  }
-
-  return recipients.length;
-}
-
-/**
  * Оставить только те поездки, по которым К15 ещё ни разу не уходила.
  *
  * Ключ защиты от повтора занимается до отправки, поэтому строка в
@@ -346,8 +267,6 @@ async function remindOverdue(now: Date): Promise<number> {
 export interface RemindersResult {
   /** Выездов на завтра, по которым напомнили. */
   dayBefore: number;
-  /** Сотрудников рецепции, получивших сводку. */
-  reception: number;
   /** Поездок с несданными ключами. */
   overdue: number;
 }
@@ -355,7 +274,6 @@ export interface RemindersResult {
 export async function runReminders(now = new Date()): Promise<RemindersResult> {
   return {
     dayBefore: await remindDayBefore(now),
-    reception: await remindReception(now),
     overdue: await remindOverdue(now),
   };
 }

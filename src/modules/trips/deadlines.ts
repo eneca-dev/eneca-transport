@@ -1,12 +1,9 @@
 import 'server-only';
 
-import {
-  DRIVER_CONFIRMATION_MINUTES,
-  NO_DRIVER_ASK_HOURS,
-  RETURN_REPEAT_HOURS,
-} from '@/config/app';
+import { DRIVER_CONFIRMATION_MINUTES, RETURN_REPEAT_HOURS } from '@/config/app';
 import { getDb } from '@/config/supabase';
 
+import { noDriverAskUntil } from './askWindow';
 import { isMinskWorkingTime } from './booking';
 import { notifyAuthorNoDriver, notifyDriverTimeout } from './notifyDriver';
 import { notifyDriverReturnDue } from './notifyDriverReturn';
@@ -143,17 +140,23 @@ async function expireDriverConfirmations(): Promise<number> {
  * поездку, и от повторной отправки защищает только занятый ключ `K16:trip:N`.
  * Поэтому ключ занимается до отправки, а не после.
  *
- * Вне рабочего времени вопрос не задаётся: он о том же, о чём молчание
- * водителя. Если два часа до выезда пришлись на ночь, карточка уйдёт в девять
- * утра — выбор «поеду сам или отменить» остаётся настоящим и тогда.
+ * Вне рабочего времени вопрос не задаётся: ночью автор спит, а решение «поеду
+ * без водителя» требует от него сборов, а не кнопки.
+ *
+ * Но и отложить до утра нельзя: для выезда в 07:00 два часа до него — это
+ * ночь, а девять утра наступает уже после выезда. Поэтому окно считает
+ * `noDriverAskUntil`: вечером рабочего дня забираются и ранние выезды
+ * следующего, чтобы вопрос не провалился в промежуток.
  */
 async function askAuthorsWithoutDriver(): Promise<number> {
-  if (!isMinskWorkingTime(new Date())) {
+  const askUntil = noDriverAskUntil(new Date());
+
+  if (!askUntil) {
     return 0;
   }
 
   const db = getDb();
-  const askFrom = new Date(Date.now() + NO_DRIVER_ASK_HOURS * 3_600_000).toISOString();
+  const askFrom = askUntil.toISOString();
 
   const { data, error } = await db
     .from('trips')
