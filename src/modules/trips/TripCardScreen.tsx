@@ -15,6 +15,7 @@ import {
   changeCarAction,
   confirmForDriverAction,
   correctOdometerAction,
+  dropDriverAction,
   editTripAction,
   loadTripCard,
   rescheduleTripAction,
@@ -128,9 +129,14 @@ export function TripCardScreen({ tripId }: TripCardScreenProps) {
   /**
    * Перенос и отмена — до выдачи ключей, автору или АХО. После выдачи поездка
    * идёт своим ходом: отменять выданную машину бессмысленно, её принимают.
+   *
+   * Права проверяются и здесь, хотя сервер их проверяет сам: карточку открывает
+   * ещё и участник поездки, и без этой строки он видел бы кнопки, на которые в
+   * ответ приходит только отказ.
    */
   const canChange =
     trip !== null &&
+    (trip.isAuthor || isAho) &&
     ['booked', 'docs_ready'].includes(trip.status) &&
     trip.keysIssuedAt === null;
 
@@ -585,9 +591,11 @@ export function TripCardScreen({ tripId }: TripCardScreenProps) {
           <DriverPicker
             tripId={tripId}
             currentDriverName={trip.needsDriver ? trip.driverName : null}
+            needsDriver={trip.needsDriver}
             pending={pending}
             onCancel={() => setAssigning(false)}
             onPick={(driverId) => apply((token) => assignDriverAction(token, tripId, driverId))}
+            onDropDriver={() => apply((token) => dropDriverAction(token, tripId))}
           />
         </div>
       )}

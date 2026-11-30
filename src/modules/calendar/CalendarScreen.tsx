@@ -118,15 +118,26 @@ function Bars({ row, dates, columns, onHint }: BarsProps) {
   return (
     <div
       className="grid gap-y-1 border-t border-line py-1.5"
-      style={{ gridTemplateColumns: columns, gridAutoRows: '1.375rem' }}
+      style={{ gridTemplateColumns: columns, gridAutoRows: 'minmax(1.375rem, auto)' }}
     >
+      {/* Название в одну строку с многоточием: «Volkswagen Polo (белый)» в две
+          строки выше строки полос, и нижняя строка уходила под разделитель —
+          выглядело как зачёркнутый текст. Полностью название показывает
+          подсказка браузера. */}
       <div
-        className="sticky left-0 z-10 flex flex-col justify-center bg-surface px-3"
+        className="sticky left-0 z-10 flex min-w-0 flex-col justify-center bg-surface px-3"
         style={{ gridColumn: 1, gridRow: `1 / span ${height}` }}
       >
-        <span className="text-sm leading-tight font-medium">{row.title}</span>
+        <span className="truncate text-sm leading-tight font-medium" title={row.title}>
+          {row.title}
+        </span>
         {row.subtitle && (
-          <span className="font-mono text-xs leading-tight text-fg-soft">{row.subtitle}</span>
+          <span
+            className="truncate font-mono text-xs leading-tight text-fg-soft"
+            title={row.subtitle}
+          >
+            {row.subtitle}
+          </span>
         )}
       </div>
 
@@ -257,7 +268,9 @@ export function CalendarScreen() {
   }
 
   const dates = data?.dates ?? [];
-  const columns = `minmax(9rem, 11rem) repeat(${dates.length}, minmax(1.75rem, 1fr))`;
+  // Колонка имени шире, чем была: «Volkswagen Caravelle (бус)» в 11rem
+  // не помещается, а переносить его некуда — строка высотой в полосу.
+  const columns = `minmax(11rem, 15rem) repeat(${dates.length}, minmax(1.75rem, 1fr))`;
   const today = toMinskDate(new Date());
 
   return (

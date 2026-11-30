@@ -257,13 +257,18 @@ export async function handleCardAction(
         };
       }
       const outcome = await setDocsReady(trip.id, employee.id);
-      return outcome.ok
-        ? {
-            message:
-              'Документы отмечены готовыми. Автор получил сообщение забрать их и ключи на рецепции.',
-            done: true,
-          }
-        : { message: outcome.reason, done: false };
+
+      if (outcome.ok) {
+        return {
+          message:
+            'Документы отмечены готовыми. Автор получил сообщение забрать их и ключи на рецепции.',
+          done: true,
+        };
+      }
+
+      // Отметку уже поставили во вкладке или с другой карточки: кнопки с этой
+      // карточки убираем, повторять нечего.
+      return { message: outcome.reason, done: outcome.settled === true };
     }
     case 'trip_return': {
       // Возврат по К8 оформляет автор. Поездку с водителем возвращает водитель

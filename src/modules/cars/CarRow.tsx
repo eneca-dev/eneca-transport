@@ -3,7 +3,17 @@
 import { BADGE, BADGE_DOT, BUTTON_SECONDARY } from '@/components/controls';
 import { formatDay } from '@/lib/datetime';
 
-import type { Car } from './queries';
+import type { Car, CarRepair } from './queries';
+
+/** «с 01.12, срок неизвестен» или «01.12 – 05.12». */
+function repairPeriod(repair: CarRepair): string {
+  const since = formatDay(new Date(`${repair.since}T12:00:00+03:00`));
+
+  if (!repair.until) {
+    return `с ${since}, срок неизвестен`;
+  }
+  return `${since} – ${formatDay(new Date(`${repair.until}T12:00:00+03:00`))}`;
+}
 
 interface CarRowProps {
   car: Car;
@@ -11,6 +21,8 @@ interface CarRowProps {
   onEdit: () => void;
   onStartRepair: () => void;
   onFinishRepair: () => void;
+  /** Убрать ремонт, который ещё не начался. */
+  onCancelPlanned: (repairId: string) => void;
   /** Решение по замечанию: «Исправлено»/«Принято» либо «В ремонт». */
   onDecideRemark: (tripId: number, decision: 'handled' | 'to_repair') => void;
 }
@@ -21,8 +33,11 @@ export function CarRow({
   onEdit,
   onStartRepair,
   onFinishRepair,
+  onCancelPlanned,
   onDecideRemark,
 }: CarRowProps) {
+  const planned = car.plannedRepair;
+
   return (
     <li className="px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
@@ -45,13 +60,32 @@ export function CarRow({
           {car.odometerKm === null
             ? 'Пробег не указан'
             : `Одометр ${car.odometerKm.toLocaleString('ru-RU')} км`}
-          {car.inRepair && car.repairSince && (
+          {car.repair && (
             <>
-              {' · '}в ремонте с {formatDay(new Date(car.repairSince))}
-              {car.repairNote && `, ${car.repairNote}`}
+              {' · '}в ремонте {repairPeriod(car.repair)}
+              {car.repair.note && `, ${car.repair.note}`}
             </>
           )}
         </p>
+
+        {/* Ремонт, который ещё не начался: его видно заранее и можно убрать,
+            пока он не наступил. */}
+        {planned && (
+          <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-fg-soft">
+            <span>
+              Запланирован ремонт {repairPeriod(planned)}
+              {planned.note && `, ${planned.note}`}
+            </span>
+            <button
+              type="button"
+              onClick={() => onCancelPlanned(planned.id)}
+              disabled={pending}
+              className="text-brand-text underline underline-offset-2 hover:no-underline"
+            >
+              отменить
+            </button>
+          </p>
+        )}
       </div>
 
       <div className="flex gap-2">

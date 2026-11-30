@@ -1,6 +1,9 @@
 import 'server-only';
 
 import { getDb } from '@/config/supabase';
+import { retireTripCards } from '@/modules/notifications/retire';
+import { toMinskDate } from '@/modules/trips/booking';
+import { warnAboutRepair } from '@/modules/trips/affectedBookings';
 
 /**
  * Замечания и примечания из возвратов — для Э8.
@@ -152,9 +155,11 @@ export async function decideRemark(
       return { ok: false, reason: 'У поездки нет машины.' };
     }
 
+    const since = toMinskDate(new Date());
+
     const { error: repairError } = await db.from('car_repairs').insert({
       car_id: trip.car_id,
-      since: new Date().toISOString().slice(0, 10),
+      since,
       note: trip.return_note,
       created_by: employeeId,
     });
@@ -167,6 +172,10 @@ export async function decideRemark(
           : 'Не удалось отправить машину в ремонт.';
       return { ok: false, reason };
     }
+
+    // Броней на эту машину ремонт не снимает, но авторы и АХО должны узнать,
+    // что машины не будет: то же К13, что и при ремонте из справочника.
+    await warnAboutRepair(trip.car_id, since, null);
   }
 
   const { error: eventError } = await db.from('trip_events').insert({
@@ -180,6 +189,16 @@ export async function decideRemark(
     console.error(`Поездка #${tripId}: отметка об обработке не записана`, eventError);
     return { ok: false, reason: 'Решение не сохранилось. Попробуйте ещё раз.' };
   }
+
+  // Карточка К10 с кнопками «В ремонт» и «Исправлено» лежит у каждой АХО:
+  // решение принято, кнопки убираем.
+  await retireTripCards(tripId, ['K10'], {
+    title: decision === 'to_repair' ? 'Машина отправлена в ремонт' : 'Замечание закрыто',
+    note:
+      decision === 'to_repair'
+        ? 'Решение уже принято: машина в ремонте и в заявках не предлагается.'
+        : 'Решение уже принято: замечание закрыто.',
+  });
 
   return { ok: true };
 }

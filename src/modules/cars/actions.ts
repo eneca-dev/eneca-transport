@@ -6,12 +6,15 @@ import { z } from 'zod';
 import { getDb } from '@/config/supabase';
 import { AccessError, requireRole } from '@/lib/auth/currentEmployee';
 
+import { toMinskDate } from '@/modules/trips/booking';
+
 import { listCars } from './queries';
-import { warnAboutRepair } from '@/modules/trips/affectedBookings';
+import { tripsHitByRepair, warnAboutRepair } from '@/modules/trips/affectedBookings';
 
 import { decideRemark } from './remarks';
 
 import type { ActionResult } from '@/lib/types';
+import type { AffectedTrip } from '@/modules/trips/affectedBookings';
 import type { Car } from './queries';
 import type { RemarkDecision } from './remarks';
 
@@ -127,19 +130,96 @@ export async function updateCar(
   }
 }
 
-/** Отправить машину в ремонт: открывается период без даты окончания. */
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+const repairSchema = z
+  .object({
+    since: z.string().regex(DATE, 'Укажите, с какого дня машина в ремонте'),
+    // Пусто — срок неизвестен: ремонт держится, пока его не снимут вручную.
+    until: z.string().regex(DATE, 'Проверьте дату окончания').nullable(),
+    note: z.string().trim().max(200, 'Слишком длинная причина').optional(),
+  })
+  .refine((value) => value.until === null || value.until >= value.since, {
+    message: 'Ремонт не может закончиться раньше, чем начался',
+    path: ['until'],
+  });
+
+export type RepairInput = z.infer<typeof repairSchema>;
+
+/** Поездки, которые заденет ремонт в эти даты, — для формы перед сохранением. */
+export async function loadRepairImpact(
+  token: string,
+  carId: string,
+  since: string,
+  until: string | null,
+): Promise<ActionResult<AffectedTrip[]>> {
+  try {
+    await requireRole(token, 'aho');
+
+    const parsed = repairSchema.safeParse({ since, until });
+    if (!parsed.success) {
+      // Пока дата недозаполнена, список просто пуст: это не ошибка ввода.
+      return { success: true, data: [] };
+    }
+
+    return { success: true, data: await tripsHitByRepair(carId, since, until) };
+  } catch (error) {
+    return failure(error, 'Не удалось проверить брони на эти даты.');
+  }
+}
+
+/**
+ * Отправить машину в ремонт.
+ *
+ * Срок бывает известен («до пятницы») и неизвестен («пока не починят»).
+ * Неизвестный — это период без даты окончания, и такой на машину может быть
+ * только один: его держит частичный уникальный индекс в базе.
+ */
 export async function startRepair(
   token: string,
   carId: string,
-  note: string,
+  input: RepairInput,
 ): Promise<ActionResult<Car[]>> {
   try {
     const employee = await requireRole(token, 'aho');
 
-    const { error } = await getDb().from('car_repairs').insert({
+    const parsed = repairSchema.safeParse(input);
+    if (!parsed.success) {
+      return { success: false, error: parsed.error.issues[0].message };
+    }
+
+    const { since, until, note } = parsed.data;
+    const db = getDb();
+
+    // Пересечение с уже записанным ремонтом база не проверяет: индекс следит
+    // только за открытыми периодами. Два ремонта на одни даты — путаница в
+    // календаре, поэтому проверяем здесь.
+    const { data: existing, error: existingError } = await db
+      .from('car_repairs')
+      .select('since, until')
+      .eq('car_id', carId)
+      .or(`until.is.null,until.gte.${since}`)
+      .returns<{ since: string; until: string | null }[]>();
+
+    if (existingError) {
+      console.error(`Машина ${carId}: не удалось проверить ремонты`, existingError);
+      return { success: false, error: 'Не удалось проверить ремонты. Попробуйте ещё раз.' };
+    }
+
+    const overlap = (existing ?? []).some((row) => until === null || row.since <= until);
+
+    if (overlap) {
+      return {
+        success: false,
+        error: 'На эти даты у машины уже записан ремонт. Снимите прежний или выберите другие даты.',
+      };
+    }
+
+    const { error } = await db.from('car_repairs').insert({
       car_id: carId,
-      since: new Date().toISOString().slice(0, 10),
-      note: note.trim() || null,
+      since,
+      until,
+      note: note?.trim() || null,
       created_by: employee.id,
     });
 
@@ -155,12 +235,51 @@ export async function startRepair(
 
     // Брони на эти даты не снимаем: по требованиям решение за человеком.
     // Но автор и АХО должны узнать, что машины не будет.
-    await warnAboutRepair(carId, new Date().toISOString().slice(0, 10));
+    await warnAboutRepair(carId, since, until);
 
     revalidatePath('/cars');
+    revalidatePath('/calendar');
     return { success: true, data: await listCars() };
   } catch (error) {
     return failure(error, 'Не удалось отправить машину в ремонт.');
+  }
+}
+
+/** Убрать ремонт, который ещё не начался: его записали по ошибке. */
+export async function cancelPlannedRepair(
+  token: string,
+  repairId: string,
+): Promise<ActionResult<Car[]>> {
+  try {
+    await requireRole(token, 'aho');
+
+    const db = getDb();
+    const today = toMinskDate(new Date());
+
+    // Удаляется только будущий период: начавшийся ремонт закрывают кнопкой
+    // «Исправлено», чтобы в календаре осталось, что машина стояла.
+    const { data, error } = await db
+      .from('car_repairs')
+      .delete()
+      .eq('id', repairId)
+      .gt('since', today)
+      .select('id')
+      .returns<{ id: string }[]>();
+
+    if (error) {
+      console.error(`Ремонт ${repairId}: не удалось отменить`, error);
+      return { success: false, error: 'Не удалось отменить ремонт. Попробуйте ещё раз.' };
+    }
+
+    if ((data ?? []).length === 0) {
+      return { success: false, error: 'Этот ремонт уже начался — закройте его кнопкой «Из ремонта».' };
+    }
+
+    revalidatePath('/cars');
+    revalidatePath('/calendar');
+    return { success: true, data: await listCars() };
+  } catch (error) {
+    return failure(error, 'Не удалось отменить ремонт.');
   }
 }
 
@@ -180,13 +299,18 @@ export async function finishRepair(token: string, carId: string): Promise<Action
     await requireRole(token, 'aho');
 
     const db = getDb();
-    const today = new Date().toISOString().slice(0, 10);
+    const today = toMinskDate(new Date());
 
+    // Закрывается ремонт, который идёт сегодня, — и с открытым сроком, и с
+    // назначенной датой окончания: снять машину с ремонта можно в любой день.
     const { data: open, error: openError } = await db
       .from('car_repairs')
       .select('id, since')
       .eq('car_id', carId)
-      .is('until', null)
+      .lte('since', today)
+      .or(`until.is.null,until.gte.${today}`)
+      .order('since', { ascending: false })
+      .limit(1)
       .maybeSingle<{ id: string; since: string }>();
 
     if (openError) {
@@ -212,6 +336,7 @@ export async function finishRepair(token: string, carId: string): Promise<Action
     }
 
     revalidatePath('/cars');
+    revalidatePath('/calendar');
     return { success: true, data: await listCars() };
   } catch (error) {
     return failure(error, 'Не удалось закрыть ремонт.');

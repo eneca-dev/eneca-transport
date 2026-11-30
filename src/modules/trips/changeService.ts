@@ -3,6 +3,7 @@ import 'server-only';
 import { getDb } from '@/config/supabase';
 import { formatPeriod } from '@/lib/datetime';
 import { notifyFinanceNewRequest } from '@/modules/documents/notify';
+import { retireTripCards } from '@/modules/notifications/retire';
 
 import {
   notifyDriverAssigned,
@@ -109,6 +110,13 @@ export async function cancelTrip(tripId: number, employeeId: string): Promise<Ch
     'Поездка отменена, автомобиль и водитель свободны',
     'cancelled',
   );
+
+  // Решать по отменённой поездке больше нечего: все карточки с кнопками,
+  // которые разошлись по чатам, заменяются итогом.
+  await retireTripCards(tripId, ['K1', 'K3', 'K8', 'K13', 'K14', 'K16'], {
+    title: 'Поездка отменена',
+    note: 'Автомобиль и водитель свободны, делать по этой заявке больше нечего.',
+  });
 
   return { ok: true };
 }
@@ -295,6 +303,86 @@ export async function assignDriver(
   await notifyDriverAssigned(tripId);
   await notifyFinanceNewRequest(tripId, 'recheck');
 
+  // Вопрос «что делать с водителем» закрыт: карточки с этим вопросом в чатах
+  // АХО и автора больше не нужны.
+  await retireTripCards(tripId, ['K14', 'K16'], {
+    title: 'Водитель назначен',
+    note: `Поездку ведёт ${next}. Ему ушёл запрос подтверждения.`,
+  });
+
+  return { ok: true };
+}
+
+/**
+ * Поездка без водителя: назначение снимается, бронь машины остаётся.
+ *
+ * Нужно там же, где выбирают замену: если свободных водителей нет, выход
+ * обычно один — поехать самим, и ради этого не надо отменять заявку.
+ *
+ * То же решение автор принимает кнопкой в карточке К16 (`cardActions`).
+ * Здесь, в отличие от карточки, прежнему водителю уходит Т4: АХО снимает его
+ * в том числе с подтверждённой поездки, и он должен об этом узнать.
+ */
+export async function dropDriver(tripId: number, employeeId: string): Promise<ChangeOutcome> {
+  const trip = await loadTrip(tripId);
+  const allowed = guard(trip);
+
+  if (!allowed.ok || !trip) {
+    return allowed.ok ? { ok: false, reason: 'Поездка не найдена.' } : allowed;
+  }
+
+  if (!trip.needs_driver) {
+    return { ok: false, reason: 'Поездка и так без водителя.' };
+  }
+
+  const db = getDb();
+  const now = new Date().toISOString();
+  const previous = await driverName(trip.driver_id);
+
+  const { error } = await db
+    .from('trips')
+    .update({
+      needs_driver: false,
+      driver_id: null,
+      driver_confirmation: 'not_required',
+      driver_assigned_at: null,
+      docs_recheck_required: true,
+      updated_at: now,
+    })
+    .eq('id', tripId)
+    .in('status', ['booked', 'docs_ready']);
+
+  if (error) {
+    console.error(`Поездка #${tripId}: не удалось снять водителя`, error);
+    return { ok: false, reason: 'Не получилось сохранить. Попробуйте ещё раз.' };
+  }
+
+  await db.from('trip_events').insert({
+    trip_id: tripId,
+    kind: 'driver_dropped',
+    payload: { previous },
+    actor_employee: employeeId,
+  });
+
+  // Сначала снятый водитель: он не должен узнать о замене из общей рассылки.
+  if (trip.driver_id) {
+    await notifyDriverUnassigned(tripId, trip.driver_id);
+  }
+
+  await notifyTripChanged(
+    tripId,
+    'driver_changed',
+    previous ? `Водитель не нужен: ${previous} снят, поедут сами` : 'Водитель не нужен, поедут сами',
+    `driver_dropped:${now}`,
+    false,
+  );
+  await notifyFinanceNewRequest(tripId, 'recheck');
+
+  await retireTripCards(tripId, ['K14', 'K16'], {
+    title: 'Поездка без водителя',
+    note: 'За рулём автор, бронь автомобиля осталась. Решать по водителю больше нечего.',
+  });
+
   return { ok: true };
 }
 
@@ -346,6 +434,11 @@ export async function confirmForDriver(
   // Водитель должен узнать, что поездка закреплена за ним: договорённость по
   // телефону в боте не видна, а готовиться к выезду ему.
   await notifyDriverConfirmedByAho(tripId);
+
+  await retireTripCards(tripId, ['K14'], {
+    title: 'Поездка подтверждена за водителя',
+    note: 'Подтверждение уже записано, водитель получил сообщение в Telegram.',
+  });
 
   return { ok: true };
 }
@@ -588,6 +681,12 @@ export async function changeCar(
   );
 
   await notifyFinanceNewRequest(tripId, 'recheck');
+
+  // К13 спрашивала, что делать с задетой бронью. Машину выбрали — вопроса нет.
+  await retireTripCards(tripId, ['K13'], {
+    title: 'Машина заменена',
+    note: `Поездка поедет на ${next}. Финотдел проверит документы заново.`,
+  });
 
   return { ok: true };
 }

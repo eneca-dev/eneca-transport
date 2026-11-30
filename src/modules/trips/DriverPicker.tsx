@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState, useTransition } from 'react';
 
-import { BUTTON_GHOST, BUTTON_PRIMARY } from '@/components/controls';
+import { BUTTON_GHOST, BUTTON_PRIMARY, BUTTON_SECONDARY } from '@/components/controls';
 import { useTeamsAuth } from '@/components/TeamsAuth';
 
 import { loadDriversForTrip } from './actions';
@@ -12,10 +12,13 @@ import type { DriverOption } from './availability';
 
 interface DriverPickerProps {
   tripId: number;
-  /** Кто назначен сейчас — его не предлагаем выбрать заново. */
+  /** Кто назначен сейчас: его имя в заголовке, в списке его нет. */
   currentDriverName: string | null;
+  /** Поездке сейчас нужен водитель — значит, от него можно отказаться. */
+  needsDriver: boolean;
   pending: boolean;
   onPick: (driverId: string) => void;
+  onDropDriver: () => void;
   onCancel: () => void;
 }
 
@@ -29,8 +32,10 @@ interface DriverPickerProps {
 export function DriverPicker({
   tripId,
   currentDriverName,
+  needsDriver,
   pending,
   onPick,
+  onDropDriver,
   onCancel,
 }: DriverPickerProps) {
   const { getToken } = useTeamsAuth();
@@ -72,7 +77,9 @@ export function DriverPicker({
 
       {drivers !== null && drivers.length === 0 && (
         <p className="text-sm text-fg-soft">
-          В справочнике нет водителей. Завести их можно в разделе «Водители».
+          {currentDriverName
+            ? 'Других водителей в справочнике нет. Можно поехать без водителя.'
+            : 'В справочнике нет водителей. Завести их можно в разделе «Водители».'}
         </p>
       )}
 
@@ -113,7 +120,8 @@ export function DriverPicker({
 
       {drivers !== null && drivers.length > 0 && free.length === 0 && (
         <p className="mt-2 text-sm text-bad-fg">
-          На это время свободных водителей нет. Можно перенести поездку или поехать без водителя.
+          На это время свободных водителей нет. Остаётся перенести поездку или поехать без
+          водителя.
         </p>
       )}
 
@@ -122,7 +130,7 @@ export function DriverPicker({
         ехать не нужно. Документы пойдут на повторную проверку.
       </p>
 
-      <div className="mt-4 flex gap-2">
+      <div className="mt-4 flex flex-wrap gap-2">
         <button
           type="button"
           onClick={() => chosen && onPick(chosen)}
@@ -131,6 +139,20 @@ export function DriverPicker({
         >
           Назначить
         </button>
+
+        {/* Выход, когда свободных водителей нет: бронь машины остаётся,
+            за руль садится сам автор. */}
+        {needsDriver && (
+          <button
+            type="button"
+            onClick={onDropDriver}
+            disabled={pending}
+            className={BUTTON_SECONDARY}
+          >
+            Поездка без водителя
+          </button>
+        )}
+
         <button type="button" onClick={onCancel} disabled={pending} className={BUTTON_GHOST}>
           Отмена
         </button>

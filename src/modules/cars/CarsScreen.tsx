@@ -8,6 +8,7 @@ import { useNavCounts } from '@/components/NavCounts';
 import { useTeamsAuth } from '@/components/TeamsAuth';
 
 import {
+  cancelPlannedRepair,
   createCar,
   decideCarRemark,
   finishRepair,
@@ -20,7 +21,7 @@ import { CarRow } from './CarRow';
 import { RepairForm } from './RepairForm';
 
 import type { ActionResult } from '@/lib/types';
-import type { CarInput } from './actions';
+import type { CarInput, RepairInput } from './actions';
 import type { Car } from './queries';
 
 /** Э8 «Машины». Справочник ведёт АХО. */
@@ -75,8 +76,8 @@ export function CarsScreen() {
     run((token) => updateCar(token, car.id, input), () => setEditing(null));
   }
 
-  function handleStartRepair(car: Car, note: string) {
-    run((token) => startRepair(token, car.id, note), () => setRepairing(null));
+  function handleStartRepair(car: Car, input: RepairInput) {
+    run((token) => startRepair(token, car.id, input), () => setRepairing(null));
   }
 
   return (
@@ -140,7 +141,7 @@ export function CarsScreen() {
                   <RepairForm
                     car={car}
                     pending={pending}
-                    onSubmit={(note) => handleStartRepair(car, note)}
+                    onSubmit={(input) => handleStartRepair(car, input)}
                     onCancel={() => setRepairing(null)}
                   />
                 </li>
@@ -161,6 +162,7 @@ export function CarsScreen() {
                   setRepairing(car);
                 }}
                 onFinishRepair={() => run((token) => finishRepair(token, car.id))}
+                onCancelPlanned={(repairId) => run((token) => cancelPlannedRepair(token, repairId))}
                 onDecideRemark={(tripId, decision) =>
                   run((token) => decideCarRemark(token, tripId, decision), refresh)
                 }

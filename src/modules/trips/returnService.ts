@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { getDb } from '@/config/supabase';
+import { retireTripCards } from '@/modules/notifications/retire';
 
 import { lateReturnConflicts, lateReturnReason } from './bookingConflicts';
 import { notifyDriverTripClosed } from './notifyDriverReturn';
@@ -145,6 +146,12 @@ export async function submitReturn(
   if (!input.conditionOk || input.note.trim()) {
     await notifyAhoRemark(tripId);
   }
+
+  // Показание передано — запрашивать его второй раз карточке К8 незачем.
+  await retireTripCards(tripId, ['K8'], {
+    title: 'Показание одометра принято',
+    note: `Записано ${input.odometerKm.toLocaleString('ru-RU')} км. Осталось сдать ключи на рецепции.`,
+  });
 
   return { ok: true };
 }

@@ -1,10 +1,19 @@
 import 'server-only';
 
 import { getDb } from '@/config/supabase';
+import { toMinskDate } from '@/modules/trips/booking';
 
 import { listOpenRemarks } from './remarks';
 
 import type { CarRemark } from './remarks';
+
+/** Период ремонта. Пустой `until` — срок неизвестен, ремонт открытый. */
+export interface CarRepair {
+  id: string;
+  since: string;
+  until: string | null;
+  note: string | null;
+}
 
 export interface Car {
   id: string;
@@ -13,11 +22,12 @@ export interface Car {
   odometerKm: number | null;
   comment: string | null;
   isActive: boolean;
-  /** Открытый период ремонта: машина в ремонте прямо сейчас. */
+  /** Ремонт идёт сегодня: сегодняшний день попал в период. */
   inRepair: boolean;
-  /** Причина и начало текущего ремонта, если он идёт. */
-  repairNote: string | null;
-  repairSince: string | null;
+  /** Идущий ремонт — он же тот, который закрывает кнопка «Исправлено». */
+  repair: CarRepair | null;
+  /** Ближайший ремонт, который ещё не начался. */
+  plannedRepair: CarRepair | null;
   /** Замечания и примечания из возвратов, которые АХО ещё не закрыла. */
   remarks: CarRemark[];
 }
@@ -29,12 +39,13 @@ interface CarRow {
   odometer_km: number | null;
   comment: string | null;
   is_active: boolean;
-  in_repair: boolean;
 }
 
-interface OpenRepairRow {
+interface RepairRow {
+  id: string;
   car_id: string;
   since: string;
+  until: string | null;
   note: string | null;
 }
 
@@ -48,7 +59,7 @@ export async function listCars(): Promise<Car[]> {
 
   const { data: cars, error } = await db
     .from('v_cars')
-    .select('id, plate, model, comment, odometer_km, is_active, in_repair')
+    .select('id, plate, model, comment, odometer_km, is_active')
     .order('plate')
     .returns<CarRow[]>();
 
@@ -56,17 +67,34 @@ export async function listCars(): Promise<Car[]> {
     throw new Error(`Не удалось прочитать машины: ${error.message}`);
   }
 
+  // Берутся идущие и будущие ремонты: прошедшие на справочник не влияют.
+  // «В ремонте» считается по сегодняшнему минскому дню, а не по признаку
+  // `in_repair` из представления: тот знает только про открытый срок, а
+  // ремонт теперь бывает и с известной датой окончания.
+  const today = toMinskDate(new Date());
+
   const { data: repairs, error: repairsError } = await db
     .from('car_repairs')
-    .select('car_id, since, note')
-    .is('until', null)
-    .returns<OpenRepairRow[]>();
+    .select('id, car_id, since, until, note')
+    .or(`until.is.null,until.gte.${today}`)
+    .order('since')
+    .returns<RepairRow[]>();
 
   if (repairsError) {
     throw new Error(`Не удалось прочитать ремонты: ${repairsError.message}`);
   }
 
-  const openRepairs = new Map((repairs ?? []).map((r) => [r.car_id, r]));
+  const byCar = new Map<string, RepairRow[]>();
+  for (const row of repairs ?? []) {
+    byCar.set(row.car_id, [...(byCar.get(row.car_id) ?? []), row]);
+  }
+
+  const toRepair = (row: RepairRow): CarRepair => ({
+    id: row.id,
+    since: row.since,
+    until: row.until,
+    note: row.note,
+  });
 
   const remarks = await listOpenRemarks();
   const remarksByCar = new Map<string, CarRemark[]>();
@@ -75,7 +103,10 @@ export async function listCars(): Promise<Car[]> {
   }
 
   return (cars ?? []).map((car) => {
-    const repair = openRepairs.get(car.id);
+    const rows = byCar.get(car.id) ?? [];
+    const current = rows.find((row) => row.since <= today) ?? null;
+    const planned = rows.find((row) => row.since > today) ?? null;
+
     return {
       id: car.id,
       plate: car.plate,
@@ -83,9 +114,9 @@ export async function listCars(): Promise<Car[]> {
       odometerKm: car.odometer_km,
       comment: car.comment,
       isActive: car.is_active,
-      inRepair: car.in_repair,
-      repairNote: repair?.note ?? null,
-      repairSince: repair?.since ?? null,
+      inRepair: current !== null,
+      repair: current ? toRepair(current) : null,
+      plannedRepair: planned ? toRepair(planned) : null,
       remarks: remarksByCar.get(car.id) ?? [],
     };
   });

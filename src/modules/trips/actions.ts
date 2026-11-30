@@ -14,6 +14,7 @@ import {
   cancelTrip,
   changeCar,
   confirmForDriver,
+  dropDriver,
   editTrip,
   rescheduleTrip,
 } from './changeService';
@@ -22,7 +23,7 @@ import { notifyFinanceNewRequest } from '@/modules/documents/notify';
 import { notifyTripBooked } from './notify';
 import { notifyDriverAssigned } from './notifyDriver';
 import { correctClosedOdometer } from './odometerCorrection';
-import { getTripCard, listMyTrips } from './queries';
+import { getTripCard, getTripDriverId, listMyTrips } from './queries';
 import { submitReturn } from './returnService';
 
 import type { ActionResult } from '@/lib/types';
@@ -542,14 +543,45 @@ export async function loadDriversForTrip(
       return { success: false, error: 'Поездка не найдена.' };
     }
 
-    return {
-      success: true,
-      data: await listDriverOptions(new Date(card.startsAt), new Date(card.endsAt), {
-        exceptTripId: tripId,
-      }),
-    };
+    // Назначенный сейчас в список не попадает: собственная бронь поездки из
+    // проверки занятости исключена, и он выглядел бы свободным — «заменить»
+    // его на него же.
+    const current = await getTripDriverId(tripId);
+
+    const options = await listDriverOptions(new Date(card.startsAt), new Date(card.endsAt), {
+      exceptTripId: tripId,
+    });
+
+    return { success: true, data: options.filter((driver) => driver.id !== current) };
   } catch (error) {
     return failure(error, 'Не удалось получить список водителей.');
+  }
+}
+
+/** «Поездка без водителя» в карточке поездки. Только АХО. */
+export async function dropDriverAction(
+  token: string,
+  tripId: number,
+): Promise<ActionResult<TripCard>> {
+  try {
+    const employee = await requireRole(token, 'aho');
+
+    const outcome = await dropDriver(tripId, employee.id);
+
+    if (!outcome.ok) {
+      return { success: false, error: outcome.reason };
+    }
+
+    revalidatePath(`/trips/${tripId}`);
+    revalidatePath('/');
+    revalidatePath('/documents');
+
+    const updated = await getTripCard(tripId, employee.id);
+    return updated
+      ? { success: true, data: updated }
+      : { success: false, error: 'Водитель снят, но карточку прочитать не удалось.' };
+  } catch (error) {
+    return failure(error, 'Не удалось убрать водителя из поездки.');
   }
 }
 

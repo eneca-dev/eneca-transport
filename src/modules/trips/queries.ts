@@ -265,3 +265,20 @@ export async function getTripCard(tripId: number, viewerId: string): Promise<Tri
     })),
   };
 }
+
+/**
+ * Кто сейчас назначен водителем. Нужен там, где назначенного надо убрать из
+ * списка выбора: в карточке поездки его имени нет, только отображаемое поле.
+ */
+export async function getTripDriverId(tripId: number): Promise<string | null> {
+  const { data, error } = await getDb()
+    .from('trips')
+    .select('driver_id')
+    .eq('id', tripId)
+    .maybeSingle<{ driver_id: string | null }>();
+
+  if (error) {
+    throw new Error(`Не удалось прочитать водителя поездки: ${error.message}`);
+  }
+  return data?.driver_id ?? null;
+}

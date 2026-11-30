@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { getDb } from '@/config/supabase';
 import { AccessError, requireRole } from '@/lib/auth/currentEmployee';
 
+import { retireTripCards } from '@/modules/notifications/retire';
 import { issueTooSoon, issueTooSoonReason } from '@/modules/trips/bookingConflicts';
 import { acceptKeys } from '@/modules/trips/returnService';
 import { tripLabelFrom } from '@/modules/trips/tripLabel';
@@ -195,6 +196,13 @@ export async function issueKeys(
     }
 
     await notifyKeysIssued(parsed.data);
+
+    // Менять заявку поздно: машина уехала. Карточки, которые это предлагали,
+    // заменяем итогом, чтобы кнопки в чатах не остались живыми.
+    await retireTripCards(parsed.data, ['K1', 'K3', 'K13', 'K14', 'K16'], {
+      title: 'Ключи выданы',
+      note: 'Поездка началась: переносить, отменять и менять состав уже нельзя.',
+    });
 
     revalidatePath('/reception');
     revalidatePath('/');

@@ -18,8 +18,14 @@ const REASON: Record<Extract<Blocker, { kind: 'away' }>['reason'], string> = {
 
 export function carBlockerText(blocker: Blocker): string {
   switch (blocker.kind) {
-    case 'repair':
-      return blocker.note ? `в ремонте: ${blocker.note}` : 'в ремонте';
+    case 'repair': {
+      // Срок ремонта знают не всегда: без него машина занята на неопределённое
+      // время, и обещать дату возврата нельзя.
+      const when = blocker.until
+        ? `в ремонте до ${formatDay(new Date(`${blocker.until}T12:00:00+03:00`))}`
+        : 'в ремонте, срок неизвестен';
+      return blocker.note ? `${when}: ${blocker.note}` : when;
+    }
     case 'busy':
       // Момент освобождения уже с буфером 10 минут: раньше машину не выдадут.
       return `занята до ${formatMoment(new Date(blocker.freeFrom))}`;

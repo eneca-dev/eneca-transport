@@ -19,32 +19,101 @@ interface TripIdRow {
   id: number;
 }
 
-/** Машину отправили в ремонт с указанной даты. */
-export async function warnAboutRepair(carId: string, since: string): Promise<number> {
-  const db = getDb();
+interface AffectedRow {
+  id: number;
+  starts_at: string;
+  ends_at: string;
+  route: string;
+  needs_driver: boolean;
+  employees: { display_name: string } | null;
+  drivers: { full_name: string } | null;
+}
 
-  const { data, error } = await db
+/** Бронь, попавшая на ремонт: показывается АХО до того, как ремонт записан. */
+export interface AffectedTrip {
+  id: number;
+  startsAt: string;
+  endsAt: string;
+  route: string;
+  authorName: string;
+  driverName: string | null;
+}
+
+/** Полночь минского дня в UTC: даты периодов хранятся без времени. */
+function dayStart(day: string): string {
+  return new Date(`${day}T00:00:00+03:00`).toISOString();
+}
+
+/** Начало следующих суток: последний день периода входит в него целиком. */
+function dayEnd(day: string): string {
+  return new Date(new Date(`${day}T00:00:00+03:00`).getTime() + 24 * 60 * 60 * 1000).toISOString();
+}
+
+/** Для текста в сообщении: «01.12» или «01.12 – 05.12». */
+function periodText(since: string, until: string | null): string {
+  const from = formatDay(new Date(`${since}T12:00:00+03:00`));
+  return until ? `с ${from} по ${formatDay(new Date(`${until}T12:00:00+03:00`))}` : `с ${from}`;
+}
+
+/**
+ * Поездки, которые заденет ремонт машины в эти даты.
+ *
+ * Открытый ремонт (`until` пуст) задевает всё, что ещё не выехало; ремонт с
+ * известным сроком — только пересекающиеся с ним поездки. Выданные ключи не
+ * в счёт: машина уже в пути, и ремонт начнётся после возврата.
+ */
+export async function tripsHitByRepair(
+  carId: string,
+  since: string,
+  until: string | null,
+): Promise<AffectedTrip[]> {
+  let request = getDb()
     .from('trips')
-    .select('id')
+    .select(
+      'id, starts_at, ends_at, route, needs_driver, ' +
+        'employees!trips_author_id_fkey(display_name), drivers(full_name)',
+    )
     .eq('car_id', carId)
     .in('status', ['booked', 'docs_ready'])
     .is('keys_issued_at', null)
-    .gte('ends_at', new Date(`${since}T00:00:00+03:00`).toISOString())
-    .returns<TripIdRow[]>();
+    .gte('ends_at', dayStart(since))
+    .order('starts_at');
+
+  if (until) {
+    request = request.lt('starts_at', dayEnd(until));
+  }
+
+  const { data, error } = await request.returns<AffectedRow[]>();
 
   if (error) {
     console.error(`Машина ${carId}: не удалось найти затронутые брони`, error);
-    return 0;
+    return [];
   }
 
-  const trips = data ?? [];
+  return (data ?? []).map((row) => ({
+    id: row.id,
+    startsAt: row.starts_at,
+    endsAt: row.ends_at,
+    route: row.route,
+    authorName: row.employees?.display_name ?? '—',
+    driverName: row.needs_driver ? (row.drivers?.full_name ?? null) : null,
+  }));
+}
+
+/** Машину отправили в ремонт на указанный период. */
+export async function warnAboutRepair(
+  carId: string,
+  since: string,
+  until: string | null,
+): Promise<number> {
+  const trips = await tripsHitByRepair(carId, since, until);
 
   for (const trip of trips) {
     try {
       await notifyBookingAffected(
         trip.id,
-        `машина в ремонте с ${formatDay(new Date(`${since}T12:00:00+03:00`))}`,
-        `repair:${since}`,
+        `машина в ремонте ${periodText(since, until)}`,
+        `repair:${since}:${until ?? 'open'}`,
         'car',
       );
     } catch (notifyError) {

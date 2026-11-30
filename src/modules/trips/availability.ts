@@ -19,7 +19,7 @@ import type { UnavailabilityReason } from '@/modules/drivers/queries';
 
 /** Почему вариант недоступен. */
 export type Blocker =
-  | { kind: 'repair'; note: string | null }
+  | { kind: 'repair'; note: string | null; until: string | null }
   | { kind: 'busy'; freeFrom: string }
   | { kind: 'away'; reason: UnavailabilityReason; until: string };
 
@@ -55,7 +55,6 @@ interface CarRow {
   model: string;
   odometer_km: number;
   comment: string | null;
-  in_repair: boolean;
 }
 
 interface DriverRow {
@@ -64,8 +63,9 @@ interface DriverRow {
   telegram_linked: boolean;
 }
 
-interface OpenRepairRow {
+interface RepairRow {
   car_id: string;
+  until: string | null;
   note: string | null;
 }
 
@@ -136,7 +136,7 @@ export async function listCarOptions(
 
   const { data: cars, error } = await db
     .from('v_cars')
-    .select('id, plate, model, odometer_km, comment, in_repair')
+    .select('id, plate, model, odometer_km, comment')
     .not('odometer_km', 'is', null)
     .eq('is_active', true)
     .order('plate')
@@ -146,11 +146,15 @@ export async function listCarOptions(
     throw new Error(`Не удалось прочитать машины: ${error.message}`);
   }
 
+  // Ремонт пересекается с поездкой по дням: период хранится датами без
+  // времени, поэтому и сравнивается с минскими днями поездки.
   const { data: repairs, error: repairsError } = await db
     .from('car_repairs')
-    .select('car_id, note')
-    .is('until', null)
-    .returns<OpenRepairRow[]>();
+    .select('car_id, until, note')
+    .lte('since', toMinskDate(endsAt))
+    .or(`until.is.null,until.gte.${toMinskDate(startsAt)}`)
+    .order('since')
+    .returns<RepairRow[]>();
 
   if (repairsError) {
     throw new Error(`Не удалось прочитать ремонты: ${repairsError.message}`);
@@ -158,7 +162,13 @@ export async function listCarOptions(
 
   const conflicts = await loadConflicts(startsAt, endsAt, options);
 
-  const repairNotes = new Map((repairs ?? []).map((row) => [row.car_id, row.note]));
+  const repairByCar = new Map<string, RepairRow>();
+  for (const row of repairs ?? []) {
+    if (!repairByCar.has(row.car_id)) {
+      repairByCar.set(row.car_id, row);
+    }
+  }
+
   const busy = new Map<string, ConflictRow[]>();
   for (const row of conflicts) {
     if (!row.car_id) continue;
@@ -166,9 +176,11 @@ export async function listCarOptions(
   }
 
   return (cars ?? []).map((car) => {
+    const repair = repairByCar.get(car.id);
+
     // Ремонт важнее занятости: машина в ремонте не поедет и в свободные даты.
-    const blocked: Blocker | null = car.in_repair
-      ? { kind: 'repair', note: repairNotes.get(car.id) ?? null }
+    const blocked: Blocker | null = repair
+      ? { kind: 'repair', note: repair.note, until: repair.until }
       : busy.has(car.id)
         ? { kind: 'busy', freeFrom: latestFreeFrom(busy.get(car.id)!) }
         : null;

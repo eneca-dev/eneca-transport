@@ -69,9 +69,14 @@ async function getBotToken(): Promise<string> {
   return cached.value;
 }
 
-async function connector<T>(serviceUrl: string, path: string, body: unknown): Promise<T> {
+async function connector<T>(
+  serviceUrl: string,
+  path: string,
+  body: unknown,
+  method: 'POST' | 'PUT' = 'POST',
+): Promise<T> {
   const response = await fetch(`${serviceUrl.replace(/\/$/, '')}${path}`, {
-    method: 'POST',
+    method,
     headers: {
       authorization: `Bearer ${await getBotToken()}`,
       'content-type': 'application/json',
@@ -185,4 +190,28 @@ export async function sendCard(
   );
 
   return sent.id;
+}
+
+/**
+ * Заменить уже отправленную карточку.
+ *
+ * Нужна, когда действие по карточке сделали не в чате, а во вкладке: сама по
+ * себе карточка в Teams живёт вечно, и кнопки на ней остаются нажимаемыми.
+ * Правка сообщения — единственный способ их убрать.
+ */
+export async function updateCard(
+  conversationId: string,
+  serviceUrl: string,
+  activityId: string,
+  card: unknown,
+): Promise<void> {
+  await connector(
+    serviceUrl,
+    `/v3/conversations/${encodeURIComponent(conversationId)}/activities/${encodeURIComponent(activityId)}`,
+    {
+      type: 'message',
+      attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: card }],
+    },
+    'PUT',
+  );
 }

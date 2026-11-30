@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { getDb } from '@/config/supabase';
+import { retireTripCards } from '@/modules/notifications/retire';
 
 import { notifyDocsReady } from './notify';
 
@@ -15,7 +16,22 @@ import { notifyDocsReady } from './notify';
 
 export type DocsReadyOutcome =
   | { ok: true }
-  | { ok: false; reason: string };
+  | {
+      ok: false;
+      reason: string;
+      /**
+       * Отказ не из-за ошибки: то же самое уже сделали раньше. Карточке в чате
+       * этого достаточно, чтобы убрать кнопки, а не оставлять их на новую
+       * попытку.
+       */
+      settled?: true;
+    };
+
+interface DocsStateRow {
+  docs_ready_at: string | null;
+  docs_recheck_required: boolean;
+  employees: { display_name: string } | null;
+}
 
 export async function setDocsReady(
   tripId: number,
@@ -23,6 +39,40 @@ export async function setDocsReady(
 ): Promise<DocsReadyOutcome> {
   const db = getDb();
   const now = new Date().toISOString();
+
+  /**
+   * Второе нажатие на ту же кнопку.
+   *
+   * Карточка К2 остаётся в чате с кнопками и после того, как финотдел отметил
+   * документы во вкладке: Teams о вкладке ничего не знает. Без этой проверки
+   * повторное нажатие перезаписывало бы, кто и когда отметил, добавляло второе
+   * событие в журнал и — самое неприятное — снимало отметку о повторной
+   * проверке, которую никто не делал.
+   *
+   * Когда проверка нужна заново (`docs_recheck_required`), нажатие как раз и
+   * означает «проверил ещё раз» — такое проходит.
+   */
+  const { data: state, error: stateError } = await db
+    .from('trips')
+    .select('docs_ready_at, docs_recheck_required, employees!trips_docs_ready_by_fkey(display_name)')
+    .eq('id', tripId)
+    .maybeSingle<DocsStateRow>();
+
+  if (stateError) {
+    console.error(`Поездка #${tripId}: не удалось прочитать отметку о документах`, stateError);
+    return { ok: false, reason: 'Не удалось прочитать заявку. Попробуйте ещё раз.' };
+  }
+
+  if (state && state.docs_ready_at !== null && !state.docs_recheck_required) {
+    const who = state.employees?.display_name;
+    return {
+      ok: false,
+      settled: true,
+      reason: who
+        ? `Документы по этой заявке уже отмечены готовыми: ${who}.`
+        : 'Документы по этой заявке уже отмечены готовыми.',
+    };
+  }
 
   // Статус меняется только у заявки, которая ещё не выехала: после выдачи
   // ключей отметка документов уже ничего не меняет.
@@ -64,6 +114,13 @@ export async function setDocsReady(
   }
 
   await notifyDocsReady(tripId);
+
+  // Карточка К2 с кнопкой «Документы готовы» лежит в чате у каждого
+  // финотдела: заменяем её итогом, иначе кнопку нажмут ещё раз.
+  await retireTripCards(tripId, ['K3'], {
+    title: 'Документы готовы',
+    note: 'Отметку уже поставили — автор получил сообщение забрать документы и ключи на рецепции.',
+  });
 
   return { ok: true };
 }
