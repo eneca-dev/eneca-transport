@@ -293,7 +293,7 @@ export function cardK3(trip: TripCardData, recheck: boolean, changes: string[] =
  */
 export function cardK7(trip: TripCardData, returnBy: string, odometerStartKm: number): unknown {
   return buildCard({
-    title: `Хорошей поездки. Вернуть ключи до ${returnBy}`,
+    title: 'Хорошей поездки.',
     subtitle: subline(trip),
     facts: [
       { title: 'Машина', value: trip.carLabel ?? 'не выбрана' },

@@ -135,7 +135,7 @@ export function HelpScreen() {
           >
             @eneca_trips_bot
           </a>
-          , код для входа выдаёт АХО.
+          .
         </Question>
       </Block>
 

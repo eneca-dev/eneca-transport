@@ -1,4 +1,3 @@
-import { DRIVER_CONFIRMATION_MINUTES } from '@/config/app';
 import { formatPeriod } from '@/lib/datetime';
 import { tripLabel, tripLabelFrom } from '@/modules/trips/tripLabel';
 
@@ -47,7 +46,6 @@ export function messageT1(trip: AssignmentMessage): string {
   }
 
   lines.push(`Договор: ${trip.contract}`, `Цель: ${trip.purpose}`);
-  lines.push('', `Подтвердите, пожалуйста, в течение ${DRIVER_CONFIRMATION_MINUTES} минут.`);
 
   return lines.join('\n');
 }
