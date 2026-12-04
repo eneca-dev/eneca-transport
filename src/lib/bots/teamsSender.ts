@@ -2,6 +2,7 @@ import 'server-only';
 
 import { serverEnv } from '@/config/env';
 import { getDb } from '@/config/supabase';
+import { RateLimitError, RetryableNotificationError, retryAfterMs } from './deliveryError';
 
 /**
  * Исходящие сообщения Teams-бота: бот пишет сотруднику сам.
@@ -56,7 +57,8 @@ async function getBotToken(): Promise<string> {
   );
 
   if (!response.ok) {
-    throw new Error(`Bot Connector не выдал токен: ${response.status} ${await response.text()}`);
+    if (response.status === 429) throw new RateLimitError(retryAfterMs(response));
+    throw new Error(`Bot Connector не выдал токен: ${response.status}`);
   }
 
   const payload = (await response.json()) as { access_token?: string };
@@ -88,6 +90,7 @@ async function connector<T>(
   const text = await response.text();
 
   if (!response.ok) {
+    if (response.status === 429) throw new RateLimitError(retryAfterMs(response));
     // Приложение не установлено у получателя. Bot Connector отвечает на это
     // по-разному: 403 «Bot is not installed in user's personal scope»
     // (проверено 19.11) и 404, если сотрудника вообще не нашли в тенанте.
@@ -95,7 +98,7 @@ async function connector<T>(
     if (path.endsWith('/conversations') && (response.status === 403 || response.status === 404)) {
       throw new NotInstalledError();
     }
-    throw new Error(`Bot Connector ${path} → ${response.status} ${text}`);
+    throw new Error(`Bot Connector вернул ${response.status}`);
   }
 
   return (text ? JSON.parse(text) : {}) as T;
@@ -178,18 +181,24 @@ export async function sendCard(
   entraOid: string,
   card: unknown,
 ): Promise<string> {
-  const { conversationId, serviceUrl } = await ensureConversation(employeeId, entraOid);
-
-  const sent = await connector<{ id: string }>(
-    serviceUrl,
-    `/v3/conversations/${encodeURIComponent(conversationId)}/activities`,
-    {
-      type: 'message',
-      attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: card }],
-    },
-  );
-
-  return sent.id;
+  try {
+    const { conversationId, serviceUrl } = await ensureConversation(employeeId, entraOid);
+    const sent = await connector<{ id: string }>(
+      serviceUrl,
+      `/v3/conversations/${encodeURIComponent(conversationId)}/activities`,
+      {
+        type: 'message',
+        attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: card }],
+      },
+    );
+    if (!sent.id) throw new Error('Teams не вернул номер сообщения.');
+    return sent.id;
+  } catch (error) {
+    if (error instanceof RateLimitError) {
+      throw new RetryableNotificationError({ channel: 'teams', employeeId, entraOid, card }, error.retryAfterMs);
+    }
+    throw error;
+  }
 }
 
 /**

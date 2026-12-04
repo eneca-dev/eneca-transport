@@ -1,4 +1,4 @@
-import { screenDeepLink, tripDeepLink } from '@/config/app';
+import { documentsDeepLink, screenDeepLink, tripDeepLink } from '@/config/app';
 import { formatPeriod } from '@/lib/datetime';
 import { tripLabelFrom } from '@/modules/trips/tripLabel';
 
@@ -57,6 +57,7 @@ interface CardOptions {
 
 export type CardAction =
   | { kind: 'open'; title: string; tripId: number }
+  | { kind: 'documents'; title: string; tripId: number }
   /** Вкладка целиком или её экран: `screen` не задан — начало вкладки. */
   | { kind: 'screen'; title: string; screen?: TabScreen }
   | {
@@ -67,11 +68,11 @@ export type CardAction =
     };
 
 function toAction(action: CardAction): Record<string, unknown> {
-  if (action.kind === 'open') {
+  if (action.kind === 'open' || action.kind === 'documents') {
     return {
       type: 'Action.OpenUrl',
       title: action.title,
-      url: tripDeepLink(action.tripId),
+      url: action.kind === 'documents' ? documentsDeepLink(action.tripId) : tripDeepLink(action.tripId),
     };
   }
   if (action.kind === 'screen') {
@@ -249,7 +250,7 @@ export function cardCancelConfirm(
  * отмечает готовность, и заставлять его для этого открывать вкладку —
  * лишний шаг на каждой заявке.
  */
-export function cardK3(trip: TripCardData, recheck: boolean, changes: string[] = []): unknown {
+export function cardK3(trip: TripCardData, docsRevision: number, recheck: boolean, changes: string[] = []): unknown {
   return buildCard({
     title: recheck
       ? `${label(trip)} · изменилась, нужна повторная проверка`
@@ -278,9 +279,9 @@ export function cardK3(trip: TripCardData, recheck: boolean, changes: string[] =
         kind: 'submit',
         title: 'Документы готовы',
         style: 'positive',
-        data: { action: 'docs_ready', tripId: trip.id },
+        data: { action: 'docs_ready', tripId: trip.id, docsRevision },
       },
-      { kind: 'open', title: 'Открыть', tripId: trip.id },
+      { kind: 'documents', title: 'Открыть заявку', tripId: trip.id },
     ],
   });
 }
@@ -924,6 +925,15 @@ export function cardDone(title: string, facts: CardFact[], result: string): unkn
     title,
     facts,
     note: result,
+  });
+}
+
+export function cardOutdatedDocs(tripId: number): unknown {
+  return buildCard({
+    title: 'Заявка изменилась',
+    facts: [],
+    note: 'Откройте актуальную заявку, чтобы проверить документы.',
+    actions: [{ kind: 'documents', title: 'Открыть заявку', tripId }],
   });
 }
 

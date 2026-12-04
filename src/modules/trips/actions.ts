@@ -8,7 +8,7 @@ import { AccessError, requireEmployee, requireRole } from '@/lib/auth/currentEmp
 import { searchEmployees } from '@/modules/employees/queries';
 
 import { fromMinskInput } from './booking';
-import { listCarOptions, listDriverOptions } from './availability';
+import { listCarOptions, listDriverOptions, unavailableResourceMessage } from './availability';
 import {
   assignDriver,
   cancelTrip,
@@ -96,7 +96,7 @@ export async function loadTripCard(
     const card = await getTripCard(tripId, employee.id);
 
     if (!card) {
-      return { success: false, error: 'Поездка не найдена.' };
+      return { success: false, error: 'Поездка не найдена или недоступна.' };
     }
 
     const allowed =
@@ -105,7 +105,7 @@ export async function loadTripCard(
       card.participants.some((person) => person.employeeId === employee.id);
 
     if (!allowed) {
-      return { success: false, error: 'Эта поездка вам недоступна.' };
+      return { success: false, error: 'Поездка не найдена или недоступна.' };
     }
 
     return { success: true, data: card };
@@ -285,6 +285,8 @@ export async function createTrip(
  * ошибки, по нему и различаем, что именно увели — машину или водителя.
  */
 function bookingConflictMessage(error: { code?: string; message: string }): string {
+  const unavailable = unavailableResourceMessage(error);
+  if (unavailable) return unavailable;
   if (error.code === 'P0001' && error.message === 'car_odometer_required') {
     return 'Для машины не указано показание одометра. Выберите другую.';
   }
@@ -298,17 +300,7 @@ function bookingConflictMessage(error: { code?: string; message: string }): stri
   return 'Эту машину только что забронировали. Выберите другую.';
 }
 
-const returnSchema = z.object({
-  odometerKm: z
-    .number({ error: 'Укажите показание одометра' })
-    .int('Только целое число')
-    .min(0, 'Не может быть отрицательным')
-    .max(10_000_000, 'Слишком большое значение'),
-  conditionOk: z.boolean(),
-  note: z.string().trim().max(500, 'Слишком длинное примечание'),
-});
-
-export type ReturnFormInput = z.infer<typeof returnSchema>;
+export type ReturnFormInput = import('./returnService').ReturnInput;
 
 /**
  * «Оформить возврат» в карточке поездки.
@@ -325,30 +317,10 @@ export async function submitTripReturn(
   try {
     const employee = await requireEmployee(token);
 
-    const parsed = returnSchema.safeParse(input);
-    if (!parsed.success) {
-      return { success: false, error: parsed.error.issues[0].message };
-    }
-
-    const card = await getTripCard(tripId, employee.id);
-
-    if (!card) {
-      return { success: false, error: 'Поездка не найдена.' };
-    }
-
-    const isAho = employee.roles.includes('aho');
-
-    if (!card.isAuthor && !isAho) {
-      return { success: false, error: 'Возврат оформляет автор поездки.' };
-    }
-    if (card.needsDriver && !isAho) {
-      return {
-        success: false,
-        error: 'Поездку с водителем возвращает водитель — из бота в Telegram.',
-      };
-    }
-
-    const outcome = await submitReturn(tripId, { employeeId: employee.id }, parsed.data);
+    const outcome = await submitReturn(tripId, {
+      employeeId: employee.id,
+      isAho: employee.roles.includes('aho'),
+    }, input);
 
     if (!outcome.ok) {
       return { success: false, error: outcome.reason };
@@ -385,11 +357,8 @@ async function requireTripChanger(token: string, tripId: number): Promise<TripAc
   const employee = await requireEmployee(token);
   const card = await getTripCard(tripId, employee.id);
 
-  if (!card) {
-    return { ok: false, error: 'Поездка не найдена.' };
-  }
-  if (!card.isAuthor && !employee.roles.includes('aho')) {
-    return { ok: false, error: 'Перенести или отменить заявку может автор или АХО.' };
+  if (!card || (!card.isAuthor && !employee.roles.includes('aho'))) {
+    return { ok: false, error: 'Поездка не найдена или недоступна.' };
   }
   return { ok: true, employeeId: employee.id, card };
 }

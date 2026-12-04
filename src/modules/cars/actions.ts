@@ -24,6 +24,7 @@ import type { RemarkDecision } from './remarks';
 
 // Номер в свободной форме: белорусские, российские и транзитные номера
 // выглядят по-разному, и АХО не должна подбирать формат под проверку.
+const recordIdSchema = z.uuid();
 const carSchema = z.object({
   plate: z.string().trim().min(3, 'Укажите номер').max(20, 'Слишком длинный номер'),
   model: z.string().trim().min(2, 'Укажите модель').max(60, 'Слишком длинное название'),
@@ -97,6 +98,7 @@ export async function updateCar(
 ): Promise<ActionResult<Car[]>> {
   try {
     await requireRole(token, 'aho');
+    if (!recordIdSchema.safeParse(carId).success) return { success: false, error: 'Непонятная машина.' };
 
     const parsed = carSchema.safeParse(input);
     if (!parsed.success) {
@@ -119,7 +121,7 @@ export async function updateCar(
         return { success: false, error: 'Машина с таким номером уже есть.' };
       }
 
-      console.error(`Машина ${carId}: правка не сохранилась`, error);
+      console.error('Правка машины не сохранилась', { carId, code: error.code });
       return { success: false, error: 'Не удалось сохранить машину. Попробуйте ещё раз.' };
     }
 
@@ -182,6 +184,7 @@ export async function startRepair(
 ): Promise<ActionResult<Car[]>> {
   try {
     const employee = await requireRole(token, 'aho');
+    if (!recordIdSchema.safeParse(carId).success) return { success: false, error: 'Непонятная машина.' };
 
     const parsed = repairSchema.safeParse(input);
     if (!parsed.success) {
@@ -202,7 +205,7 @@ export async function startRepair(
       .returns<{ since: string; until: string | null }[]>();
 
     if (existingError) {
-      console.error(`Машина ${carId}: не удалось проверить ремонты`, existingError);
+      console.error('Не удалось проверить ремонты', { carId, code: existingError.code });
       return { success: false, error: 'Не удалось проверить ремонты. Попробуйте ещё раз.' };
     }
 
@@ -229,7 +232,7 @@ export async function startRepair(
         return { success: false, error: 'Эта машина уже числится в ремонте.' };
       }
 
-      console.error(`Машина ${carId}: ремонт не открылся`, error);
+      console.error('Не удалось открыть ремонт', { carId, code: error.code });
       return { success: false, error: 'Не удалось отправить машину в ремонт. Попробуйте ещё раз.' };
     }
 
@@ -252,6 +255,7 @@ export async function cancelPlannedRepair(
 ): Promise<ActionResult<Car[]>> {
   try {
     await requireRole(token, 'aho');
+    if (!recordIdSchema.safeParse(repairId).success) return { success: false, error: 'Непонятный ремонт.' };
 
     const db = getDb();
     const today = toMinskDate(new Date());
@@ -267,7 +271,7 @@ export async function cancelPlannedRepair(
       .returns<{ id: string }[]>();
 
     if (error) {
-      console.error(`Ремонт ${repairId}: не удалось отменить`, error);
+      console.error('Не удалось отменить ремонт', { repairId, code: error.code });
       return { success: false, error: 'Не удалось отменить ремонт. Попробуйте ещё раз.' };
     }
 
@@ -297,6 +301,7 @@ export async function cancelPlannedRepair(
 export async function finishRepair(token: string, carId: string): Promise<ActionResult<Car[]>> {
   try {
     await requireRole(token, 'aho');
+    if (!recordIdSchema.safeParse(carId).success) return { success: false, error: 'Непонятная машина.' };
 
     const db = getDb();
     const today = toMinskDate(new Date());
@@ -314,7 +319,7 @@ export async function finishRepair(token: string, carId: string): Promise<Action
       .maybeSingle<{ id: string; since: string }>();
 
     if (openError) {
-      console.error(`Машина ${carId}: запись о ремонте не прочиталась`, openError);
+      console.error('Не удалось прочитать запись о ремонте', { carId, code: openError.code });
       return { success: false, error: 'Не удалось прочитать запись о ремонте. Попробуйте ещё раз.' };
     }
 
@@ -331,7 +336,7 @@ export async function finishRepair(token: string, carId: string): Promise<Action
       .eq('id', open.id);
 
     if (error) {
-      console.error(`Машина ${carId}: ремонт не закрылся`, error);
+      console.error('Не удалось закрыть ремонт', { carId, code: error.code });
       return { success: false, error: 'Не удалось закрыть ремонт. Попробуйте ещё раз.' };
     }
 

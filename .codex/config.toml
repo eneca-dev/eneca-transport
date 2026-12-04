@@ -1,0 +1,18 @@
+[mcp_servers.semgrep]
+command = "D:/CodexTools/Semgrep/venv/Scripts/semgrep.exe"
+args = ["mcp"]
+cwd = "D:/eneca-transport-1"
+
+[mcp_servers.semgrep.env]
+TEMP = "D:/CodexTools/Semgrep/tmp"
+TMP = "D:/CodexTools/Semgrep/tmp"
+TMPDIR = "D:/CodexTools/Semgrep/tmp"
+XDG_CONFIG_HOME = "D:/CodexTools/Semgrep/config"
+XDG_CACHE_HOME = "D:/CodexTools/Semgrep/cache"
+SEMGREP_SETTINGS_FILE = "D:/CodexTools/Semgrep/settings.yml"
+SEMGREP_LOG_FILE = "D:/CodexTools/Semgrep/semgrep.log"
+SEMGREP_ENABLE_VERSION_CHECK = "0"
+PYTHONUTF8 = "1"
+
+[mcp_servers.semgrep.tools.semgrep_scan]
+approval_mode = "approve"

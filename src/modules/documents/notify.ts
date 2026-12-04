@@ -6,6 +6,7 @@ import { getDb } from '@/config/supabase';
 import { listEmployeesByRole } from '@/modules/employees/queries';
 import { DOCUMENT_AFFECTING, describeChange } from '@/modules/trips/changeLog';
 import { deliverOnce, skipDelivery } from '@/modules/notifications/outbox';
+import { retireTripCards } from '@/modules/notifications/retire';
 
 import type { TripCardData } from '@/lib/bots/cards';
 
@@ -27,6 +28,8 @@ interface TripRow {
   author_id: string;
   docs_ready_at: string | null;
   docs_recheck_required: boolean;
+  docs_revision: number;
+  status: string;
   cars: { plate: string; model: string } | null;
   drivers: { full_name: string } | null;
   employees: { entra_oid: string; display_name: string } | null;
@@ -38,7 +41,7 @@ interface ParticipantRow {
 
 const TRIP_SELECT =
   'id, starts_at, ends_at, route, contract, purpose, author_id, docs_ready_at, ' +
-  'docs_recheck_required, ' +
+  'docs_recheck_required, docs_revision, status, ' +
   'cars(plate, model), drivers(full_name), ' +
   'employees!trips_author_id_fkey(entra_oid, display_name)';
 
@@ -82,27 +85,33 @@ async function loadTrip(tripId: number): Promise<{ trip: TripRow; data: TripCard
 /**
  * К3: сообщить финотделу о заявке.
  *
- * Повторная проверка склеивается по часу: автор, поправивший маршрут, потом
- * договор, потом машину, не должен давать три карточки об одной поездке.
- * Перечень изменений в карточке всё равно собирается целиком на момент
- * отправки, поэтому склейка ничего не теряет.
+ * В чате остаются действия только для актуальной версии документов.
  */
 export async function notifyFinanceNewRequest(
   tripId: number,
   kind: 'new' | 'recheck' = 'new',
 ): Promise<void> {
-  const attempt =
-    kind === 'new' ? 'new' : `recheck:${new Date().toISOString().slice(0, 13)}`;
-
   const loaded = await loadTrip(tripId);
 
   if (!loaded) {
     return;
   }
 
+  const { docs_revision: docsRevision, docs_ready_at, docs_recheck_required, status } = loaded.trip;
+  if (!['booked', 'docs_ready'].includes(status) || (docs_ready_at && !docs_recheck_required)) return;
+
+  const outdated = {
+    title: 'Заявка изменилась',
+    note: 'Откройте актуальную заявку, чтобы проверить документы.',
+    outdatedDocs: true,
+  };
+  if (kind === 'recheck') {
+    await retireTripCards(tripId, ['K3'], { ...outdated, throughDocsRevision: docsRevision - 1 });
+  }
+
   const recipients = await listEmployeesByRole('finance');
   const changes = loaded.trip.docs_recheck_required ? await loadChanges(tripId) : [];
-  const card = cardK3(loaded.data, loaded.trip.docs_recheck_required, changes);
+  const card = cardK3(loaded.data, docsRevision, docs_recheck_required, changes);
 
   if (recipients.length === 0) {
     await skipDelivery(
@@ -113,7 +122,7 @@ export async function notifyFinanceNewRequest(
         // Получателя нет, но запись нужна: иначе непонятно, почему финотдел
         // ничего не получил. Пишем на автора — он точно существует.
         recipient: { employeeId: loaded.trip.author_id },
-        dedupeKey: `K3:trip:${tripId}:${attempt}:no-recipient`,
+        dedupeKey: `K3:trip:${tripId}:revision:${docsRevision}:no-recipient`,
       },
       'Роль «финотдел» никому не выдана — отправлять некому',
     );
@@ -128,12 +137,23 @@ export async function notifyFinanceNewRequest(
           channel: 'teams',
           tripId,
           recipient: { employeeId: person.id },
-          dedupeKey: `K3:trip:${tripId}:${attempt}:employee:${person.id}`,
+          payload: { docsRevision },
+          dedupeKey: `K3:trip:${tripId}:revision:${docsRevision}:employee:${person.id}`,
         },
         () => sendCard(person.id, person.entraOid, card),
       ),
     ),
   );
+
+  // Если заявка изменилась во время отправки, новая рассылка могла ещё не
+  // увидеть записанный идентификатор старой карточки.
+  const { data: latest } = await getDb().from('trips')
+    .select('docs_revision, status, docs_ready_at, docs_recheck_required').eq('id', tripId)
+    .maybeSingle<Pick<TripRow, 'docs_revision' | 'status' | 'docs_ready_at' | 'docs_recheck_required'>>();
+  if (latest && (latest.docs_revision !== docsRevision || !['booked', 'docs_ready'].includes(latest.status) ||
+      (latest.docs_ready_at && !latest.docs_recheck_required))) {
+    await retireTripCards(tripId, ['K3'], { ...outdated, throughDocsRevision: docsRevision });
+  }
 }
 
 interface EventRow {
@@ -181,10 +201,10 @@ async function loadChanges(tripId: number): Promise<string[]> {
 }
 
 /** К4: сообщить автору, что документы готовы. */
-export async function notifyDocsReady(tripId: number): Promise<void> {
+export async function notifyDocsReady(tripId: number, docsRevision: number): Promise<void> {
   const loaded = await loadTrip(tripId);
 
-  if (!loaded?.trip.employees) {
+  if (!loaded?.trip.employees || loaded.trip.docs_revision !== docsRevision || loaded.trip.docs_recheck_required) {
     return;
   }
 

@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { getDb } from '@/config/supabase';
-import { cardDone } from '@/lib/bots/cards';
+import { cardDone, cardOutdatedDocs } from '@/lib/bots/cards';
 import { updateCard } from '@/lib/bots/teamsSender';
 
 /**
@@ -39,6 +39,8 @@ export interface RetireOptions {
   title: string;
   /** Что именно произошло: «Отметил финотдел, 30.11 14:05». */
   note: string;
+  throughDocsRevision?: number;
+  outdatedDocs?: boolean;
 }
 
 /**
@@ -49,7 +51,7 @@ export interface RetireOptions {
 export async function retireTripCards(
   tripId: number,
   templates: string[],
-  { title, note }: RetireOptions,
+  { title, note, throughDocsRevision, outdatedDocs }: RetireOptions,
 ): Promise<number> {
   const db = getDb();
 
@@ -71,7 +73,11 @@ export async function retireTripCards(
   // Уже заменённые пропускаем: иначе каждое следующее изменение заявки
   // переписывало бы одни и те же сообщения заново.
   const pending = (rows ?? []).filter(
-    (row) => row.recipient_employee !== null && row.payload?.retired !== true,
+    (row) => row.recipient_employee !== null && row.payload?.retired !== true && (
+      throughDocsRevision === undefined ||
+      typeof row.payload?.docsRevision !== 'number' ||
+      row.payload.docsRevision <= throughDocsRevision
+    ),
   );
 
   if (pending.length === 0) {
@@ -104,7 +110,7 @@ export async function retireTripCards(
         chat.conversation_id,
         chat.service_url,
         row.external_message_id,
-        cardDone(title, [], note),
+        outdatedDocs ? cardOutdatedDocs(tripId) : cardDone(title, [], note),
       );
       replaced += 1;
     } catch (updateError) {

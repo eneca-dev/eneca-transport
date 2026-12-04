@@ -81,23 +81,3 @@ export async function listRoleHolders(): Promise<RolesBoard> {
 
   return board;
 }
-
-/**
- * Сколько действующих сотрудников имеют роль.
- *
- * Нужно единственной защите этого экрана: последнюю роль АХО снять нельзя.
- * Уволенные не считаются — войти они всё равно не могут.
- */
-export async function countActiveHolders(role: AppRole): Promise<number> {
-  const { data, error } = await getDb()
-    .from('employee_roles')
-    .select('employees!employee_roles_employee_id_fkey(is_active)')
-    .eq('role', role)
-    .returns<{ employees: { is_active: boolean } | null }[]>();
-
-  if (error) {
-    throw new Error(`Не удалось посчитать роль ${role}: ${error.message}`);
-  }
-
-  return (data ?? []).filter((row) => row.employees?.is_active).length;
-}

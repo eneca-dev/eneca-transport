@@ -25,6 +25,7 @@ export interface DocumentQueueItem {
   /** Заявка уже была готова и изменилась — повторная проверка. */
   recheck: boolean;
   docsReadyAt: string | null;
+  docsRevision: number;
   /**
    * Что изменилось после последней отметки «Документы готовы». Пусто у новых
    * заявок: там меняться было нечему.
@@ -41,6 +42,7 @@ interface QueueRow {
   purpose: string;
   docs_ready_at: string | null;
   docs_recheck_required: boolean;
+  docs_revision: number;
   cars: { plate: string; model: string } | null;
   drivers: { full_name: string } | null;
   employees: { display_name: string } | null;
@@ -52,7 +54,7 @@ interface ParticipantRow {
 }
 
 const QUEUE_SELECT =
-  'id, starts_at, ends_at, route, contract, purpose, docs_ready_at, docs_recheck_required, ' +
+  'id, starts_at, ends_at, route, contract, purpose, docs_ready_at, docs_recheck_required, docs_revision, ' +
   'cars(plate, model), drivers(full_name), employees!trips_author_id_fkey(display_name)';
 
 export async function listDocumentQueue(): Promise<DocumentQueueItem[]> {
@@ -113,6 +115,7 @@ export async function listDocumentQueue(): Promise<DocumentQueueItem[]> {
     driverName: row.drivers?.full_name ?? null,
     recheck: row.docs_recheck_required,
     docsReadyAt: row.docs_ready_at,
+    docsRevision: row.docs_revision,
     changes: changesByTrip.get(row.id) ?? [],
   }));
 }

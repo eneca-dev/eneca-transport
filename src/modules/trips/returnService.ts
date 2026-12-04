@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { z } from 'zod';
+
 import { getDb } from '@/config/supabase';
 import { retireTripCards } from '@/modules/notifications/retire';
 
@@ -15,12 +17,14 @@ import { notifyAhoOdometerTooLow, notifyAhoRemark, notifyTripClosed } from './no
  * пробег посчитается по-разному в зависимости от того, кто сдавал машину.
  */
 
-export interface ReturnInput {
-  odometerKm: number;
-  /** false — есть замечание по машине. */
-  conditionOk: boolean;
-  note: string;
-}
+const returnSchema = z.object({
+  odometerKm: z.number({ error: 'Укажите показание одометра' }).int('Только целое число')
+    .min(0, 'Не может быть отрицательным').max(10_000_000, 'Слишком большое значение'),
+  conditionOk: z.boolean(),
+  note: z.string().trim().max(500, 'Слишком длинное примечание'),
+});
+
+export type ReturnInput = z.infer<typeof returnSchema>;
 
 export type ReturnOutcome =
   | { ok: true }
@@ -32,6 +36,7 @@ interface TripRow {
   car_id: string | null;
   author_id: string;
   driver_id: string | null;
+  needs_driver: boolean;
   starts_at: string;
   ends_at: string;
   odometer_start_km: number | null;
@@ -39,7 +44,7 @@ interface TripRow {
 }
 
 const TRIP_SELECT =
-  'id, status, car_id, author_id, driver_id, starts_at, ends_at, ' +
+  'id, status, car_id, author_id, driver_id, needs_driver, starts_at, ends_at, ' +
   'odometer_start_km, odometer_end_km';
 
 /** Кто оформляет возврат: сотрудник во вкладке или водитель в Telegram. */
@@ -54,7 +59,7 @@ export type ReturnActor = { employeeId: string } | { driverId: string };
  */
 export async function submitReturn(
   tripId: number,
-  actor: ReturnActor,
+  actor: { employeeId: string; isAho: boolean },
   input: ReturnInput,
 ): Promise<ReturnOutcome> {
   const db = getDb();
@@ -66,8 +71,16 @@ export async function submitReturn(
     .maybeSingle<TripRow>();
 
   if (error || !trip) {
-    return { ok: false, reason: 'Поездка не найдена.' };
+    return { ok: false, reason: 'Поездка не найдена или недоступна.' };
   }
+  if (!actor.isAho && trip.author_id !== actor.employeeId) {
+    return { ok: false, reason: 'Поездка не найдена или недоступна.' };
+  }
+  if (!actor.isAho && trip.needs_driver) {
+    return { ok: false, reason: 'Поездку с водителем возвращает водитель через Telegram.' };
+  }
+  const parsed = returnSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, reason: parsed.error.issues[0].message };
   if (trip.status !== 'in_trip') {
     return {
       ok: false,
@@ -97,21 +110,25 @@ export async function submitReturn(
 
   const now = new Date().toISOString();
 
-  const { error: updateError } = await db
+  const update = db
     .from('trips')
     .update({
       odometer_end_km: input.odometerKm,
       condition_ok: input.conditionOk,
-      return_note: input.note.trim() || null,
+      return_note: parsed.data.note || null,
       updated_at: now,
     })
     .eq('id', tripId)
     .eq('status', 'in_trip');
 
+  if (!actor.isAho) update.eq('author_id', actor.employeeId).eq('needs_driver', false);
+  const { data: updated, error: updateError } = await update.select('id').maybeSingle<{ id: number }>();
+
   if (updateError) {
     console.error(`Поездка #${tripId}: не удалось записать возврат`, updateError);
     return { ok: false, reason: 'Не получилось сохранить. Попробуйте ещё раз.' };
   }
+  if (!updated) return { ok: false, reason: 'Поездка изменилась. Обновите экран.' };
 
   // История показаний: сюда же потом лягут исправления после закрытия.
   const { error: readingError } = await db.from('odometer_readings').insert({
@@ -119,8 +136,7 @@ export async function submitReturn(
     car_id: trip.car_id,
     kind: 'return',
     value_km: input.odometerKm,
-    entered_by_employee: 'employeeId' in actor ? actor.employeeId : null,
-    entered_by_driver: 'driverId' in actor ? actor.driverId : null,
+    entered_by_employee: actor.employeeId,
   });
 
   if (readingError) {
@@ -134,8 +150,7 @@ export async function submitReturn(
       odometer_end_km: input.odometerKm,
       condition_ok: input.conditionOk,
     },
-    actor_employee: 'employeeId' in actor ? actor.employeeId : null,
-    actor_driver: 'driverId' in actor ? actor.driverId : null,
+    actor_employee: actor.employeeId,
   });
 
   if (eventError) {
@@ -191,19 +206,11 @@ export async function acceptKeys(tripId: number, employeeId: string): Promise<Re
 
   const now = new Date().toISOString();
 
-  const { data: closed, error: closeError } = await db
-    .from('trips')
-    .update({
-      status: 'closed',
-      keys_returned_at: now,
-      keys_returned_by: employeeId,
-      closed_at: now,
-      updated_at: now,
-    })
-    .eq('id', tripId)
-    .eq('status', 'in_trip')
-    .select('id')
-    .returns<{ id: number }[]>();
+  const { data: closed, error: closeError } = await db.rpc('close_trip_with_odometer', {
+    p_trip_id: tripId,
+    p_actor: employeeId,
+    p_now: now,
+  });
 
   if (closeError) {
     // 23P01 — занятый интервал машины или водителя наложился на другую бронь.
@@ -219,44 +226,8 @@ export async function acceptKeys(tripId: number, employeeId: string): Promise<Re
     return { ok: false, reason: 'Не получилось сохранить. Попробуйте ещё раз.' };
   }
 
-  if ((closed ?? []).length === 0) {
-    return { ok: false, reason: 'Поездку только что закрыл кто-то другой. Обновите экран.' };
-  }
-
-  if (trip.car_id) {
-    const { error: carError } = await db
-      .from('cars')
-      .update({ odometer_km: trip.odometer_end_km, updated_at: now })
-      .eq('id', trip.car_id);
-
-    if (carError) {
-      // Поездка закрыта, но машина осталась с прежним показанием: следующая
-      // поездка начнётся не с того значения. Это надо видеть в журнале.
-      console.error(`Поездка #${tripId}: одометр машины не обновлён`, carError);
-    }
-  }
-
-  // Насколько опоздали со сдачей. В журнале это отдельной припиской: из
-  // одного времени закрытия не видно, что машину держали лишние двое суток,
-  // а искать плановое время в карточке через месяц уже некому.
-  const lateByMinutes = Math.max(
-    0,
-    Math.round((new Date(now).getTime() - new Date(trip.ends_at).getTime()) / 60_000),
-  );
-
-  const { error: eventError } = await db.from('trip_events').insert({
-    trip_id: tripId,
-    kind: 'closed',
-    payload: {
-      odometer_end_km: trip.odometer_end_km,
-      planned_return_at: trip.ends_at,
-      late_by_minutes: lateByMinutes,
-    },
-    actor_employee: employeeId,
-  });
-
-  if (eventError) {
-    console.error(`Поездка #${tripId}: событие о закрытии не записано`, eventError);
+  if (closed !== true) {
+    return { ok: false, reason: 'Поездка изменилась. Обновите экран.' };
   }
 
   await notifyTripClosed(tripId);

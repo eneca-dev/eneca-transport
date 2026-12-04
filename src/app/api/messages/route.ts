@@ -100,7 +100,7 @@ export async function POST(request: Request) {
                 attachments: [
                   {
                     contentType: 'application/vnd.microsoft.card.adaptive',
-                    content: cardDone('Решение принято', [], result.message),
+                  content: result.replacement ?? cardDone('Решение принято', [], result.message),
                   },
                 ],
               });

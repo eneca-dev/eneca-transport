@@ -288,6 +288,7 @@ export async function notifyBookingAffected(
           channel: 'teams',
           tripId,
           recipient: { employeeId: person.id },
+          payload: { forAho },
           dedupeKey: `K13:trip:${tripId}:${reasonKey}:employee:${person.id}`,
         },
         () => sendCard(person.id, person.entraOid, cardK13(data, reasonText, forAho, affected)),

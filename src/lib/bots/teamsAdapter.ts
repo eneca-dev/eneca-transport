@@ -1,7 +1,7 @@
 import 'server-only';
 import { CloudAdapter, ConfigurationBotFrameworkAuthentication } from 'botbuilder';
 
-import type { ConfigurationBotFrameworkAuthenticationOptions } from 'botbuilder';
+import { serverEnv } from '@/config/env';
 
 /**
  * Адаптер Bot Framework для Teams-бота. Все параметры берутся из переменных
@@ -11,18 +11,21 @@ import type { ConfigurationBotFrameworkAuthenticationOptions } from 'botbuilder'
  * регистрацию приложения.
  * Боту SSO не нужен — сотрудник определяется по данным из активности Teams.
  */
-const credentials: ConfigurationBotFrameworkAuthenticationOptions = {
-  MicrosoftAppType: process.env.MICROSOFT_APP_TYPE,
-  MicrosoftAppId: process.env.MICROSOFT_APP_ID,
-  MicrosoftAppPassword: process.env.MICROSOFT_APP_PASSWORD,
-  MicrosoftAppTenantId: process.env.MICROSOFT_APP_TENANT_ID,
-};
-
 let adapter: CloudAdapter | undefined;
 
 export function getTeamsAdapter(): CloudAdapter {
   if (!adapter) {
-    adapter = new CloudAdapter(new ConfigurationBotFrameworkAuthentication(credentials));
+    if (process.env.MICROSOFT_APP_TYPE?.trim().toLowerCase() !== 'singletenant') {
+      throw new Error('MICROSOFT_APP_TYPE должен быть SingleTenant. См. .env.example');
+    }
+
+    const authentication = new ConfigurationBotFrameworkAuthentication({
+      MicrosoftAppType: 'SingleTenant',
+      MicrosoftAppId: serverEnv.teamsBotId,
+      MicrosoftAppPassword: serverEnv.teamsBotPassword,
+      MicrosoftAppTenantId: serverEnv.teamsBotTenantId,
+    });
+    adapter = new CloudAdapter(authentication);
     adapter.onTurnError = async (_context, error) => {
       console.error('Ошибка обработки активности Teams-бота', error);
     };

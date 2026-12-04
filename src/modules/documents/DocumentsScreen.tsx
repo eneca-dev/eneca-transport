@@ -14,7 +14,7 @@ import { loadDocumentQueue, markDocsReady } from './actions';
 import type { DocumentQueueItem } from './queries';
 
 /** Э5 «Очередь документов». Ведёт финотдел, видит и АХО. */
-export function DocumentsScreen() {
+export function DocumentsScreen({ requestedTrip }: { requestedTrip: number | null }) {
   const { getToken } = useTeamsAuth();
   const { refresh } = useNavCounts();
 
@@ -52,6 +52,12 @@ export function DocumentsScreen() {
     run((token) => loadDocumentQueue(token));
   }, [run]);
 
+  useEffect(() => {
+    if (requestedTrip !== null && queue) {
+      document.getElementById(`documents-trip-${requestedTrip}`)?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [queue, requestedTrip]);
+
   return (
     <section>
       <h1 className="mb-4 text-lg font-semibold">Очередь документов</h1>
@@ -73,7 +79,7 @@ export function DocumentsScreen() {
       {queue && queue.length > 0 && (
         <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
           {queue.map((trip) => (
-            <li key={trip.id} className="flex flex-wrap items-start gap-x-4 gap-y-3 px-4 py-3">
+            <li id={`documents-trip-${trip.id}`} key={trip.id} className="flex flex-wrap items-start gap-x-4 gap-y-3 px-4 py-3">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium">
@@ -118,7 +124,7 @@ export function DocumentsScreen() {
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => run((token) => markDocsReady(token, trip.id), true)}
+                  onClick={() => run((token) => markDocsReady(token, trip.id, trip.docsRevision), true)}
                   disabled={pending}
                   className={BUTTON_PRIMARY_SM}
                 >

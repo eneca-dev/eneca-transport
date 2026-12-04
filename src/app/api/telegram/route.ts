@@ -1,9 +1,30 @@
+import { z } from 'zod';
+
 import { serverEnv } from '@/config/env';
 import { sendTelegramMessage } from '@/lib/bots/telegram';
 import { replyToDriver } from '@/modules/drivers/telegram';
 import { handleDriverCallback } from '@/modules/trips/notifyDriver';
 
 import type { TelegramSender } from '@/modules/drivers/telegram';
+
+const chatSchema = z.object({ id: z.number().int(), type: z.string().optional() });
+const updateSchema = z.object({
+  update_id: z.number().int().nonnegative().optional(),
+  message: z.object({
+    chat: chatSchema,
+    text: z.string().optional(),
+    from: z.object({
+      username: z.string().optional(),
+      first_name: z.string().optional(),
+      last_name: z.string().optional(),
+    }).optional(),
+  }).optional(),
+  callback_query: z.object({
+    id: z.string().min(1),
+    data: z.string().optional(),
+    message: z.object({ message_id: z.number().int(), chat: chatSchema }).optional(),
+  }).optional(),
+}).refine((update) => update.update_id !== undefined || update.message || update.callback_query);
 
 /**
  * Вебхук Telegram-бота водителей. Telegram возвращает секрет в заголовке —
@@ -17,18 +38,15 @@ export async function POST(request: Request) {
     return new Response(null, { status: 401 });
   }
 
-  const update = (await request.json()) as {
-    message?: {
-      chat: { id: number; type?: string };
-      text?: string;
-      from?: { username?: string; first_name?: string; last_name?: string };
-    };
-    callback_query?: {
-      id: string;
-      data?: string;
-      message?: { message_id: number; chat: { id: number } };
-    };
-  };
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(null, { status: 400 });
+  }
+  const parsed = updateSchema.safeParse(body);
+  if (!parsed.success) return new Response(null, { status: 400 });
+  const update = parsed.data;
 
   try {
     const callback = update.callback_query;

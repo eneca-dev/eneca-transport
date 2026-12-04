@@ -1,4 +1,5 @@
 import { isJobRequestAuthorized } from '@/lib/jobs/auth';
+import { runNotificationRetries } from '@/modules/notifications/outbox';
 import { runDeadlines } from '@/modules/trips/deadlines';
 
 /**
@@ -18,7 +19,8 @@ async function run(request: Request) {
   }
 
   try {
-    return Response.json({ success: true, data: await runDeadlines() });
+    const [deadlines, retriedNotifications] = await Promise.all([runDeadlines(), runNotificationRetries()]);
+    return Response.json({ success: true, data: { ...deadlines, retriedNotifications } });
   } catch (error) {
     console.error('Проверка сроков не выполнена', error);
     return Response.json(

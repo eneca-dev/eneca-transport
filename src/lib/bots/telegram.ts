@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { serverEnv } from '@/config/env';
+import { RateLimitError, RetryableNotificationError, retryAfterMs } from './deliveryError';
 
 /**
  * Отправка в Telegram.
@@ -30,14 +31,26 @@ async function callTelegram<T>(method: string, body: unknown): Promise<T> {
   const text = await response.text();
 
   if (!response.ok) {
-    // Текст ошибки Telegram полезен в журнале: чаще всего это 403 от того,
-    // кто заблокировал бота.
-    throw new Error(`Telegram ${method} → ${response.status} ${text}`);
+    if (response.status === 429) {
+      let delay = retryAfterMs(response);
+      try {
+        const seconds = (JSON.parse(text) as { parameters?: { retry_after?: unknown } }).parameters?.retry_after;
+        if (typeof seconds === 'number' && Number.isSafeInteger(seconds * 1000)) delay = Math.max(delay, seconds * 1000);
+      } catch {
+        // Заголовка достаточно, если Telegram не вернул ожидаемое тело.
+      }
+      throw new RateLimitError(delay);
+    }
+    if (response.status === 400 && method === 'editMessageText' && text.includes('message is not modified')) {
+      throw new Error('message is not modified');
+    }
+    throw new Error(`Telegram ${method} → ${response.status}`);
   }
 
-  const payload = JSON.parse(text) as { ok: boolean; result: T; description?: string };
+  const payload = JSON.parse(text) as { ok: boolean; result: T; description?: string; error_code?: number };
   if (!payload.ok) {
-    throw new Error(`Telegram ${method} отказал: ${payload.description ?? 'без причины'}`);
+    if (payload.description === 'Bad Request: message is not modified') throw new Error(payload.description);
+    throw new Error(`Telegram ${method} отказал: ${payload.error_code ?? 'неизвестный код'}`);
   }
   return payload.result;
 }
@@ -79,13 +92,20 @@ export async function sendTelegramMessage(
   const { buttons, rows, withKeyboard } = Array.isArray(options) ? { buttons: options } : options;
   const grid = rows ?? (buttons ? [buttons] : null);
 
-  const result = await callTelegram<{ message_id: number }>('sendMessage', {
-    chat_id: chatId,
-    text,
-    reply_markup: grid ? inlineKeyboard(grid) : withKeyboard ? PERSISTENT_KEYBOARD : undefined,
-  });
-
-  return result.message_id;
+  try {
+    const result = await callTelegram<{ message_id: number }>('sendMessage', {
+      chat_id: chatId,
+      text,
+      reply_markup: grid ? inlineKeyboard(grid) : withKeyboard ? PERSISTENT_KEYBOARD : undefined,
+    });
+    if (!Number.isSafeInteger(result?.message_id)) throw new Error('Telegram не вернул номер сообщения.');
+    return result.message_id;
+  } catch (error) {
+    if (error instanceof RateLimitError) {
+      throw new RetryableNotificationError({ channel: 'telegram', chatId, text, options }, error.retryAfterMs);
+    }
+    throw error;
+  }
 }
 
 /**

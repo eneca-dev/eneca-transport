@@ -64,15 +64,16 @@ export interface BotReply {
 }
 
 /** Поездка водителя, которая сейчас в пути. */
-async function activeTrip(driverId: string): Promise<DriverTripRow | null> {
-  const { data, error } = await getDb()
+async function activeTrip(driverId: string, expectedTripId?: number): Promise<DriverTripRow | null> {
+  const query = getDb()
     .from('trips')
     .select(SELECT)
     .eq('driver_id', driverId)
     .eq('status', 'in_trip')
     .order('ends_at')
-    .limit(1)
-    .maybeSingle<DriverTripRow>();
+    .limit(1);
+  if (expectedTripId !== undefined) query.eq('id', expectedTripId);
+  const { data, error } = await query.maybeSingle<DriverTripRow>();
 
   if (error) {
     throw new Error(`Не удалось найти поездку водителя: ${error.message}`);
@@ -105,12 +106,16 @@ export async function returnStep(trip: DriverTripRow): Promise<ReturnStep> {
   return (await isCompleted(trip.id)) ? 'done' : 'note';
 }
 
-const CONDITION_BUTTONS: InlineButton[] = [
-  { text: 'Да', data: 'cond:ok' },
-  { text: 'Есть замечание', data: 'cond:remark' },
-];
+function conditionButtons(tripId: number): InlineButton[] {
+  return [
+    { text: 'Да', data: `return:ok:${tripId}` },
+    { text: 'Есть замечание', data: `return:remark:${tripId}` },
+  ];
+}
 
-const SKIP_BUTTON: InlineButton[] = [{ text: 'Пропустить', data: 'note:skip' }];
+function skipButton(tripId: number): InlineButton[] {
+  return [{ text: 'Пропустить', data: `return:skip:${tripId}` }];
+}
 
 /** Вопрос, соответствующий текущему шагу. */
 function prompt(trip: DriverTripRow, step: ReturnStep): BotReply {
@@ -129,12 +134,12 @@ function prompt(trip: DriverTripRow, step: ReturnStep): BotReply {
           trip.odometer_end_km ?? 0,
           (trip.odometer_end_km ?? 0) - (trip.odometer_start_km ?? 0),
         ),
-        buttons: CONDITION_BUTTONS,
+        buttons: conditionButtons(trip.id),
       };
     case 'note':
       return {
         text: messageT5Note(trip.condition_ok !== false),
-        buttons: trip.condition_ok !== false ? SKIP_BUTTON : undefined,
+        buttons: trip.condition_ok !== false ? skipButton(trip.id) : undefined,
       };
     case 'done':
       return { text: messageT5Done(false) };
@@ -145,8 +150,8 @@ function prompt(trip: DriverTripRow, step: ReturnStep): BotReply {
  * Начать или продолжить возврат. Вызывается кнопкой «Мои поездки» и
  * планировщиком в плановое время возврата.
  */
-export async function askReturnStep(driverId: string): Promise<BotReply | null> {
-  const trip = await activeTrip(driverId);
+export async function askReturnStep(driverId: string, expectedTripId?: number): Promise<BotReply | null> {
+  const trip = await activeTrip(driverId, expectedTripId);
 
   if (!trip) {
     return null;
@@ -209,7 +214,7 @@ export async function acceptOdometer(
 
   return {
     text: messageT5Condition(value, value - start),
-    buttons: CONDITION_BUTTONS,
+    buttons: conditionButtons(trip.id),
   };
 }
 
@@ -217,27 +222,34 @@ export async function acceptOdometer(
 export async function acceptCondition(
   driverId: string,
   conditionOk: boolean,
+  tripId: number,
 ): Promise<BotReply | null> {
-  const trip = await activeTrip(driverId);
+  const trip = await activeTrip(driverId, tripId);
 
   if (!trip || (await returnStep(trip)) !== 'condition') {
     return null;
   }
 
-  const { error } = await getDb()
+  const { data: saved, error } = await getDb()
     .from('trips')
     .update({ condition_ok: conditionOk, updated_at: new Date().toISOString() })
     .eq('id', trip.id)
-    .eq('status', 'in_trip');
+    .eq('driver_id', driverId)
+    .eq('status', 'in_trip')
+    .is('condition_ok', null)
+    .not('odometer_end_km', 'is', null)
+    .select('id')
+    .maybeSingle<{ id: number }>();
 
   if (error) {
     console.error(`Поездка #${trip.id}: не удалось записать состояние`, error);
     return { text: 'Не получилось записать. Нажмите кнопку ещё раз.' };
   }
+  if (!saved) return null;
 
   return {
     text: messageT5Note(conditionOk),
-    buttons: conditionOk ? SKIP_BUTTON : undefined,
+    buttons: conditionOk ? skipButton(trip.id) : undefined,
   };
 }
 
@@ -245,41 +257,28 @@ export async function acceptCondition(
  * Примечание — текстом или пропуском. Это последний шаг: здесь ставится
  * отметка о завершении и уходит К10, если есть что передать в АХО.
  */
-export async function acceptNote(driverId: string, note: string): Promise<BotReply | null> {
-  const trip = await activeTrip(driverId);
+export async function acceptNote(driverId: string, note: string, expectedTripId?: number): Promise<BotReply | null> {
+  const trip = await activeTrip(driverId, expectedTripId);
 
   if (!trip || (await returnStep(trip)) !== 'note') {
     return null;
   }
 
-  const db = getDb();
   const trimmed = note.trim();
-
-  if (trimmed) {
-    const { error } = await db
-      .from('trips')
-      .update({ return_note: trimmed, updated_at: new Date().toISOString() })
-      .eq('id', trip.id)
-      .eq('status', 'in_trip');
-
-    if (error) {
-      console.error(`Поездка #${trip.id}: не удалось записать примечание`, error);
-      return { text: 'Не получилось записать. Напишите ещё раз.' };
-    }
+  if (!trimmed && trip.condition_ok === false) {
+    return { text: 'Опишите, какое замечание есть к машине.' };
   }
-
-  const { error: eventError } = await db.from('trip_events').insert({
-    trip_id: trip.id,
-    kind: DONE_EVENT,
-    payload: { has_note: Boolean(trimmed), condition_ok: trip.condition_ok },
-    actor_driver: driverId,
+  const { data: completed, error } = await getDb().rpc('complete_driver_return', {
+    p_trip_id: trip.id,
+    p_driver: driverId,
+    p_note: trimmed,
   });
 
-  if (eventError) {
-    // Без отметки бот спросит примечание снова. Неприятно, но не страшно:
-    // повторный ответ просто перезапишет текст.
-    console.error(`Поездка #${trip.id}: отметка о завершении не записана`, eventError);
+  if (error) {
+    console.error(`Поездка #${trip.id}: не удалось завершить возврат водителем`, error);
+    return { text: 'Не получилось записать. Попробуйте ещё раз.' };
   }
+  if (completed !== true) return null;
 
   // К10 уходит и на замечание, и на примечание: АХО решает, что делать.
   if (trip.condition_ok === false || trimmed) {
@@ -335,7 +334,7 @@ export async function listDriverTrips(driverId: string): Promise<BotReply> {
     buttons: [
       {
         text: `Оформить возврат · ${tripLabelFrom(inTrip.id, inTrip.starts_at, inTrip.ends_at)}`,
-        data: 'return:start',
+        data: `return:start:${inTrip.id}`,
       },
     ],
   };

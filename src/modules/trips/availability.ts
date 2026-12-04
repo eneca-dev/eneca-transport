@@ -196,6 +196,17 @@ export async function listCarOptions(
   });
 }
 
+export function unavailableResourceMessage(error: { code?: string; message: string }): string | null {
+  if (error.code !== 'P0001') return null;
+  if (error.message === 'trip_car_unavailable') {
+    return 'Машина только что стала недоступна на эти даты. Выберите другую.';
+  }
+  if (error.message === 'trip_driver_unavailable') {
+    return 'Водитель только что стал недоступен на эти даты. Выберите другого.';
+  }
+  return null;
+}
+
 export async function listDriverOptions(
   startsAt: Date,
   endsAt: Date,

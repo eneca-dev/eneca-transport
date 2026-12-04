@@ -40,6 +40,12 @@ export function TeamsDeepLink() {
         return;
       }
 
+      const documentsTrip = /^documents-(\d+)$/.exec(target)?.[1];
+      if (documentsTrip) {
+        router.replace(`/documents?trip=${documentsTrip}`);
+        return;
+      }
+
       // Экран из закрытого списка: значение пришло снаружи, и подставлять его
       // в путь как есть нельзя.
       const screen = /^screen-([a-z]+)$/.exec(target)?.[1];

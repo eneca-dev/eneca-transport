@@ -7,7 +7,7 @@ import { getDb } from '@/config/supabase';
 import { AccessError, requireRole } from '@/lib/auth/currentEmployee';
 import { searchEmployees } from '@/modules/employees/queries';
 
-import { countActiveHolders, listRoleHolders } from './queries';
+import { listRoleHolders } from './queries';
 
 import type { ActionResult } from '@/lib/types';
 import type { EmployeeOption } from '@/modules/employees/queries';
@@ -114,24 +114,22 @@ export async function revokeRole(
      * сами роли. Восстанавливать пришлось бы скриптом с чужой машины, а права
      * на это есть не у всех.
      */
-    if (parsedRole.data === 'aho' && (await countActiveHolders('aho')) <= 1) {
+    const db = getDb();
+    const { data, error } = parsedRole.data === 'aho'
+      ? await db.rpc('remove_aho_role', { p_employee: parsedEmployee.data })
+      : await db.from('employee_roles').delete().eq('employee_id', parsedEmployee.data).eq('role', parsedRole.data);
+
+    if (error) {
+      console.error('Не удалось снять роль', error);
+      return { success: false, error: 'Не получилось сохранить. Попробуйте ещё раз.' };
+    }
+    if (parsedRole.data === 'aho' && data !== true) {
       return {
         success: false,
         error:
           'Это последняя роль АХО. Снять её нельзя: без неё никто не сможет вести ' +
           'справочники и выдавать роли. Сначала выдайте роль другому сотруднику.',
       };
-    }
-
-    const { error } = await getDb()
-      .from('employee_roles')
-      .delete()
-      .eq('employee_id', parsedEmployee.data)
-      .eq('role', parsedRole.data);
-
-    if (error) {
-      console.error('Не удалось снять роль', error);
-      return { success: false, error: 'Не получилось сохранить. Попробуйте ещё раз.' };
     }
 
     revalidatePath('/roles');

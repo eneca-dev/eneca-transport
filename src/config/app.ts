@@ -71,6 +71,10 @@ export function screenDeepLink(screen?: TabScreen): string {
 export function tripDeepLink(tripId: number): string {
   return entityLink({ subEntityId: `trip-${tripId}` });
 }
+
+export function documentsDeepLink(tripId: number): string {
+  return entityLink({ subEntityId: `documents-${tripId}` });
+}
 /**
  * За сколько минут до планового времени дело становится срочным.
  *

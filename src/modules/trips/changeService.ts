@@ -5,6 +5,7 @@ import { formatPeriod } from '@/lib/datetime';
 import { notifyFinanceNewRequest } from '@/modules/documents/notify';
 import { retireTripCards } from '@/modules/notifications/retire';
 
+import { unavailableResourceMessage } from './availability';
 import {
   notifyDriverAssigned,
   notifyDriverConfirmedByAho,
@@ -36,11 +37,12 @@ interface TripRow {
   driver_id: string | null;
   driver_confirmation: string;
   keys_issued_at: string | null;
+  docs_revision: number;
 }
 
 const SELECT =
   'id, status, author_id, starts_at, ends_at, needs_driver, car_id, driver_id, ' +
-  'driver_confirmation, keys_issued_at';
+  'driver_confirmation, keys_issued_at, docs_revision';
 
 async function loadTrip(tripId: number): Promise<TripRow | null> {
   const { data, error } = await getDb()
@@ -177,6 +179,8 @@ export async function rescheduleTrip(
 
   if (error) {
     // 23P01 — ограничение непересечения: новые даты заняты.
+    const unavailable = unavailableResourceMessage(error);
+    if (unavailable) return { ok: false, reason: unavailable };
     if (error.code === '23P01') {
       const reason = error.message.includes('trips_driver_no_overlap')
         ? 'На это время водитель занят другой поездкой. Выберите другое время.'
@@ -272,6 +276,8 @@ export async function assignDriver(
 
   if (error) {
     // 23P01 — водитель занят другой поездкой на это же время.
+    const unavailable = unavailableResourceMessage(error);
+    if (unavailable) return { ok: false, reason: unavailable };
     if (error.code === '23P01') {
       return { ok: false, reason: 'Этот водитель занят другой поездкой на это время.' };
     }
@@ -339,7 +345,7 @@ export async function dropDriver(tripId: number, employeeId: string): Promise<Ch
   const now = new Date().toISOString();
   const previous = await driverName(trip.driver_id);
 
-  const { error } = await db
+  const { data: updated, error } = await db
     .from('trips')
     .update({
       needs_driver: false,
@@ -350,12 +356,17 @@ export async function dropDriver(tripId: number, employeeId: string): Promise<Ch
       updated_at: now,
     })
     .eq('id', tripId)
-    .in('status', ['booked', 'docs_ready']);
+    .eq('docs_revision', trip.docs_revision)
+    .is('keys_issued_at', null)
+    .in('status', ['booked', 'docs_ready'])
+    .select('id')
+    .maybeSingle<{ id: number }>();
 
   if (error) {
     console.error(`Поездка #${tripId}: не удалось снять водителя`, error);
     return { ok: false, reason: 'Не получилось сохранить. Попробуйте ещё раз.' };
   }
+  if (!updated) return { ok: false, reason: 'Поездка изменилась. Обновите экран.' };
 
   await db.from('trip_events').insert({
     trip_id: tripId,
@@ -539,12 +550,14 @@ export async function editTrip(
     // Имена новых участников читаем сразу: в журнале должно стоять, кто стал
     // ездить, а не «новый список» — иначе финотделу всё равно придётся
     // открывать заявку.
-    const { data: becameRows } = await db
+    const { data: becameRows, error: namesError } = becameIds.size === 0 ? { data: [], error: null } : await db
       .from('employees')
       .select('display_name')
       .in('id', [...becameIds])
       .order('display_name')
       .returns<{ display_name: string }[]>();
+
+    if (namesError) return { ok: false, reason: 'Не удалось прочитать новый состав участников.' };
 
     const becameNames = (becameRows ?? []).map((row) => row.display_name).join(', ');
 
@@ -561,49 +574,24 @@ export async function editTrip(
 
   const now = new Date().toISOString();
 
-  const { data: updated, error } = await db
-    .from('trips')
-    .update({
-      route: input.route,
-      contract: input.contract,
-      purpose: input.purpose,
-      // Документы выписаны на прежние данные.
-      docs_recheck_required: true,
-      updated_at: now,
-    })
-    .eq('id', tripId)
-    .in('status', ['booked', 'docs_ready'])
-    .select('id')
-    .returns<{ id: number }[]>();
+  const { data: updated, error } = await db.rpc('save_trip_details', {
+    p_trip_id: tripId,
+    p_actor: employeeId,
+    p_revision: trip.docs_revision,
+    p_route: input.route,
+    p_contract: input.contract,
+    p_purpose: input.purpose,
+    p_participants: participantsChanged ? [...becameIds] : null,
+    p_changes: changes,
+  });
 
   if (error) {
     console.error(`Поездка #${tripId}: не удалось сохранить правку`, error);
     return { ok: false, reason: 'Не получилось сохранить. Попробуйте ещё раз.' };
   }
-  if ((updated ?? []).length === 0) {
+  if (updated !== true) {
     return { ok: false, reason: 'Поездка только что изменилась. Обновите экран.' };
   }
-
-  if (participantsChanged) {
-    await db.from('trip_participants').delete().eq('trip_id', tripId);
-
-    if (becameIds.size > 0) {
-      const { error: insertError } = await db
-        .from('trip_participants')
-        .insert([...becameIds].map((id) => ({ trip_id: tripId, employee_id: id })));
-
-      if (insertError) {
-        console.error(`Поездка #${tripId}: не удалось записать участников`, insertError);
-      }
-    }
-  }
-
-  await db.from('trip_events').insert({
-    trip_id: tripId,
-    kind: 'trip_edited',
-    payload: { changes },
-    actor_employee: employeeId,
-  });
 
   await notifyTripChanged(
     tripId,
@@ -656,6 +644,8 @@ export async function changeCar(
     .in('status', ['booked', 'docs_ready']);
 
   if (error) {
+    const unavailable = unavailableResourceMessage(error);
+    if (unavailable) return { ok: false, reason: unavailable };
     if (error.code === '23P01') {
       return { ok: false, reason: 'Эта машина занята на время поездки. Выберите другую.' };
     }

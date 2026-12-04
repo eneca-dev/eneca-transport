@@ -90,7 +90,15 @@ async function main() {
   const employee = await findEmployee(identifier);
 
   if (revoke) {
-    await rest(`employee_roles?employee_id=eq.${employee.id}&role=eq.${role}`, { method: 'DELETE' });
+    if (role === 'aho') {
+      const removed = await rest('rpc/remove_aho_role', {
+        method: 'POST',
+        body: JSON.stringify({ p_employee: employee.id }),
+      });
+      if (removed !== true) throw new Error('Последнюю роль АХО снимать нельзя. Сначала назначьте другого сотрудника.');
+    } else {
+      await rest(`employee_roles?employee_id=eq.${employee.id}&role=eq.${role}`, { method: 'DELETE' });
+    }
     console.log(`Снято: ${role} у ${employee.display_name} (${employee.upn})`);
     return;
   }

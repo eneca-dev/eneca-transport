@@ -2,7 +2,7 @@ import 'server-only';
 
 import { z } from 'zod';
 
-import { cardCancelConfirm } from '@/lib/bots/cards';
+import { cardCancelConfirm, cardOutdatedDocs } from '@/lib/bots/cards';
 import { getDb } from '@/config/supabase';
 import { decideRemark } from '@/modules/cars/remarks';
 import { notifyFinanceNewRequest } from '@/modules/documents/notify';
@@ -36,6 +36,7 @@ export interface CardActionResult {
    * Прежняя карточка при этом остаётся на месте.
    */
   reply?: unknown;
+  replacement?: unknown;
 }
 
 interface TripRow {
@@ -43,6 +44,7 @@ interface TripRow {
   status: string;
   author_id: string;
   needs_driver: boolean;
+  docs_revision: number;
   keys_issued_at: string | null;
   starts_at: string;
   ends_at: string;
@@ -64,7 +66,7 @@ async function dropDriver(trip: TripRow, employeeId: string): Promise<CardAction
 
   const db = getDb();
 
-  const { error } = await db
+  const { data: updated, error } = await db
     .from('trips')
     .update({
       needs_driver: false,
@@ -75,12 +77,19 @@ async function dropDriver(trip: TripRow, employeeId: string): Promise<CardAction
       docs_recheck_required: true,
       updated_at: new Date().toISOString(),
     })
-    .eq('id', trip.id);
+    .eq('id', trip.id)
+    .eq('docs_revision', trip.docs_revision)
+    .eq('needs_driver', true)
+    .is('keys_issued_at', null)
+    .in('status', ['booked', 'docs_ready'])
+    .select('id')
+    .maybeSingle<{ id: number }>();
 
   if (error) {
     console.error(`Поездка #${trip.id}: не удалось снять водителя`, error);
     return { message: 'Не получилось сохранить. Попробуйте ещё раз.', done: false };
   }
+  if (!updated) return { message: 'Заявка изменилась. Откройте её заново.', done: false };
 
   await db.from('trip_events').insert({
     trip_id: trip.id,
@@ -119,6 +128,7 @@ async function dropDriver(trip: TripRow, employeeId: string): Promise<CardAction
 async function submitReturnFromCard(
   tripId: number,
   employeeId: string,
+  isAho: boolean,
   value: unknown,
 ): Promise<CardActionResult> {
   const { odometer, condition, note } = value as {
@@ -131,9 +141,9 @@ async function submitReturnFromCard(
   // всё нецифровое. Здесь стоял шаблон `/D/g` — он убирал только латинскую
   // букву D, поэтому «85 136» превращалось в не-число, в базу уходило пустое
   // значение, а карточка отвечала «показание записано».
-  const digits = typeof odometer === 'string' ? odometer.replace(/\D/g, '') : '';
+  const digits = typeof odometer === 'string' ? odometer.trim().replace(/\s+/g, '').replace(/км$/i, '') : '';
 
-  if (digits === '') {
+  if (!/^\d+$/.test(digits)) {
     return { message: 'Укажите показание одометра числом и отправьте снова.', done: false };
   }
 
@@ -142,10 +152,13 @@ async function submitReturnFromCard(
   if (!Number.isSafeInteger(odometerKm)) {
     return { message: 'Это не похоже на показание одометра. Введите число заново.', done: false };
   }
+  if (condition !== 'ok' && condition !== 'remark') {
+    return { message: 'Укажите состояние машины.', done: false };
+  }
 
   const outcome = await submitReturn(
     tripId,
-    { employeeId },
+    { employeeId, isAho },
     {
       odometerKm,
       conditionOk: condition !== 'remark',
@@ -186,15 +199,16 @@ export async function handleCardAction(
   if (!employee || !employee.isActive) {
     return { message: 'Не удалось определить сотрудника.', done: false };
   }
+  const unavailable = { message: 'Поездка не найдена или недоступна.', done: false };
 
   const { data: trip, error } = await getDb()
     .from('trips')
-    .select('id, status, author_id, needs_driver, keys_issued_at, starts_at, ends_at, route')
+    .select('id, status, author_id, needs_driver, docs_revision, keys_issued_at, starts_at, ends_at, route')
     .eq('id', tripId)
     .maybeSingle<TripRow>();
 
   if (error || !trip) {
-    return { message: 'Поездка не найдена.', done: true };
+    return unavailable;
   }
 
   // Право зависит от действия, а не от карточки: решение по К16 принимает
@@ -212,7 +226,7 @@ export async function handleCardAction(
      */
     case 'trip_cancel_ask': {
       if (trip.author_id !== employee.id && !isAho) {
-        return { message: 'Отменить поездку может автор или АХО.', done: false };
+        return unavailable;
       }
       if (trip.status === 'cancelled') {
         return { message: 'Поездка уже отменена.', done: true };
@@ -227,12 +241,13 @@ export async function handleCardAction(
       };
     }
     case 'trip_cancel_abort': {
+      if (trip.author_id !== employee.id && !isAho) return unavailable;
       return { message: 'Хорошо, поездка остаётся в силе.', done: true };
     }
     case 'trip_without_driver':
     case 'trip_cancel': {
       if (trip.author_id !== employee.id && !isAho) {
-        return { message: 'Это решение принимает автор поездки.', done: false };
+        return unavailable;
       }
       if (action === 'trip_cancel') {
         // Та же функция, что за кнопкой «Отменить» в карточке поездки: отмена
@@ -251,12 +266,14 @@ export async function handleCardAction(
     }
     case 'docs_ready': {
       if (!employee.roles.includes('finance') && !isAho) {
-        return {
-          message: 'Отметить документы готовыми может финотдел или АХО.',
-          done: false,
-        };
+        return unavailable;
       }
-      const outcome = await setDocsReady(trip.id, employee.id);
+      const revision = z.number().int().positive().safeParse((value as { docsRevision?: unknown }).docsRevision);
+      if (!revision.success) {
+        return { message: 'Откройте актуальную версию заявки.', done: true, replacement: cardOutdatedDocs(trip.id) };
+      }
+
+      const outcome = await setDocsReady(trip.id, employee.id, revision.data);
 
       if (outcome.ok) {
         return {
@@ -268,22 +285,23 @@ export async function handleCardAction(
 
       // Отметку уже поставили во вкладке или с другой карточки: кнопки с этой
       // карточки убираем, повторять нечего.
+      if (outcome.stale) {
+        return { message: outcome.reason, done: true, replacement: cardOutdatedDocs(trip.id) };
+      }
       return { message: outcome.reason, done: outcome.settled === true };
     }
     case 'trip_return': {
       // Возврат по К8 оформляет автор. Поездку с водителем возвращает водитель
       // из Telegram, и карточка К8 для неё не отправляется.
-      if (trip.author_id !== employee.id && !isAho) {
-        return { message: 'Возврат оформляет автор поездки.', done: false };
-      }
-      return submitReturnFromCard(trip.id, employee.id, value);
+      if (trip.author_id !== employee.id && !isAho) return unavailable;
+      return submitReturnFromCard(trip.id, employee.id, isAho, value);
     }
     case 'driver_confirm_aho': {
       // Подтверждение за водителя — решение АХО: она звонит водителю, когда он
       // не ответил в боте. Автору такого права нет, иначе подтверждение
       // перестаёт что-либо значить.
       if (!isAho) {
-        return { message: 'Подтвердить за водителя может АХО.', done: false };
+        return unavailable;
       }
       const outcome = await confirmForDriver(trip.id, employee.id);
       return outcome.ok
@@ -304,7 +322,7 @@ export async function handleCardAction(
      */
     case 'car_change': {
       if (trip.author_id !== employee.id && !isAho) {
-        return { message: 'Машину меняет автор поездки или АХО.', done: false };
+        return unavailable;
       }
       const { carId } = value as { carId?: unknown };
       if (!idSchema.safeParse(carId).success) {
@@ -322,7 +340,7 @@ export async function handleCardAction(
     }
     case 'driver_assign': {
       if (!isAho) {
-        return { message: 'Водителя назначает АХО.', done: false };
+        return unavailable;
       }
       const { driverId } = value as { driverId?: unknown };
       if (!idSchema.safeParse(driverId).success) {
@@ -342,7 +360,7 @@ export async function handleCardAction(
     case 'remark_handled': {
       // Замечания по машине ведёт АХО: она решает, ехать машине или в ремонт.
       if (!isAho) {
-        return { message: 'Решение по замечанию принимает АХО.', done: false };
+        return unavailable;
       }
       const outcome = await decideRemark(
         trip.id,

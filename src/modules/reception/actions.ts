@@ -61,6 +61,7 @@ interface TripForIssue {
   car_id: string | null;
   docs_ready_at: string | null;
   docs_recheck_required: boolean;
+  docs_revision: number;
   keys_issued_at: string | null;
 }
 
@@ -88,7 +89,7 @@ export async function issueKeys(
 
     const { data: trip, error } = await db
       .from('trips')
-      .select('id, status, car_id, docs_ready_at, docs_recheck_required, keys_issued_at')
+      .select('id, status, car_id, docs_ready_at, docs_recheck_required, docs_revision, keys_issued_at')
       .eq('id', parsed.data)
       .maybeSingle<TripForIssue>();
 
@@ -169,6 +170,11 @@ export async function issueKeys(
         updated_at: now,
       })
       .eq('id', parsed.data)
+      .eq('status', trip.status)
+      .eq('car_id', trip.car_id)
+      .eq('docs_ready_at', trip.docs_ready_at)
+      .eq('docs_revision', trip.docs_revision)
+      .eq('docs_recheck_required', false)
       .is('keys_issued_at', null)
       .select('id')
       .returns<{ id: number }[]>();
@@ -178,10 +184,8 @@ export async function issueKeys(
       return { success: false, error: 'Не получилось сохранить. Попробуйте ещё раз.' };
     }
 
-    // Пусто означает, что ключи успел выдать кто-то другой между проверкой и
-    // записью: условие `keys_issued_at is null` не совпало.
     if ((updated ?? []).length === 0) {
-      return { success: false, error: 'Ключи только что выдал кто-то другой. Обновите экран.' };
+      return { success: false, error: 'Заявка изменилась. Обновите экран и проверьте её перед выдачей.' };
     }
 
     const { error: eventError } = await db.from('trip_events').insert({

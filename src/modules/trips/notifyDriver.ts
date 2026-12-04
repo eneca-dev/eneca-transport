@@ -148,6 +148,7 @@ export async function notifyDriverAssigned(tripId: number): Promise<void> {
       channel: 'telegram' as const,
       tripId,
       recipient: { driverId: driver.id },
+      payload: { driverAssignedAt: trip.driver_assigned_at },
       // В ключ входит момент назначения: после переноса или замены водителя
       // должен уйти новый запрос, а не наткнуться на старый ключ.
       dedupeKey: `T1:trip:${tripId}:driver:${driver.id}:${trip.driver_assigned_at ?? 'first'}`,
@@ -344,14 +345,7 @@ export async function notifyAuthorNoDriver(tripId: number): Promise<void> {
   );
 }
 
-/**
- * Кнопки диалога возврата.
- *
- * Номер поездки в них не нужен: у водителя в пути одна поездка, и шаг
- * выводится из неё. Поэтому кнопка не может относиться к чужой или прошлой
- * поездке — проверять нечего.
- */
-async function handleReturnCallback(callback: DriverCallback): Promise<void> {
+async function handleReturnCallback(callback: DriverCallback, action: string, tripId: number): Promise<void> {
   const { data: driver, error } = await getDb()
     .from('drivers')
     .select('id')
@@ -364,16 +358,12 @@ async function handleReturnCallback(callback: DriverCallback): Promise<void> {
   }
 
   const reply =
-    callback.data === 'cond:ok'
-      ? await acceptCondition(driver.id, true)
-      : callback.data === 'cond:remark'
-        ? await acceptCondition(driver.id, false)
-        : callback.data === 'note:skip'
-          ? await acceptNote(driver.id, '')
-          : await askReturnStep(driver.id);
+    action === 'start' ? await askReturnStep(driver.id, tripId)
+      : action === 'skip' ? await acceptNote(driver.id, '', tripId)
+        : await acceptCondition(driver.id, action === 'ok', tripId);
 
   if (!reply) {
-    await answerCallback(callback.callbackId, 'Этот шаг уже пройден.');
+    await answerCallback(callback.callbackId, 'Кнопка устарела. Откройте «Мои поездки».');
     return;
   }
 
@@ -457,18 +447,27 @@ async function recordDriverAnswer(
     };
   }
 
-  const { error: updateError } = await db
+  const assignment = db
     .from('trips')
     .update({
       driver_confirmation: confirmed ? 'confirmed' : 'declined',
       updated_at: new Date().toISOString(),
     })
-    .eq('id', tripId);
+    .eq('id', tripId)
+    .eq('driver_id', driver.id)
+    .eq('driver_confirmation', previous)
+    .is('keys_issued_at', null)
+    .in('status', ['booked', 'docs_ready']);
+
+  if (trip.driver_assigned_at === null) assignment.is('driver_assigned_at', null);
+  else assignment.eq('driver_assigned_at', trip.driver_assigned_at);
+  const { data: updated, error: updateError } = await assignment.select('id').maybeSingle<{ id: number }>();
 
   if (updateError) {
     console.error(`Поездка #${tripId}: не удалось записать ответ водителя`, updateError);
     return { ok: false, toast: 'Не получилось сохранить ответ. Попробуйте ещё раз.' };
   }
+  if (!updated) return { ok: false, toast: 'Назначение изменилось. Откройте «Мои поездки».' };
 
   await db.from('trip_events').insert({
     trip_id: tripId,
@@ -587,8 +586,13 @@ export async function handleDriverCallback(callback: DriverCallback): Promise<vo
   }
 
   // Кнопки диалога возврата: состояние машины, пропуск примечания, начало.
+  const returned = /^return:(start|ok|remark|skip):(\d+)$/.exec(callback.data);
+  if (returned && Number.isSafeInteger(Number(returned[2]))) {
+    await handleReturnCallback(callback, returned[1], Number(returned[2]));
+    return;
+  }
   if (['cond:ok', 'cond:remark', 'note:skip', 'return:start'].includes(callback.data)) {
-    await handleReturnCallback(callback);
+    await answerCallback(callback.callbackId, 'Кнопка устарела. Откройте «Мои поездки».');
     return;
   }
 

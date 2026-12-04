@@ -25,17 +25,20 @@ export type DocsReadyOutcome =
        * попытку.
        */
       settled?: true;
+      stale?: true;
     };
 
 interface DocsStateRow {
   docs_ready_at: string | null;
   docs_recheck_required: boolean;
+  docs_revision: number;
   employees: { display_name: string } | null;
 }
 
 export async function setDocsReady(
   tripId: number,
   employeeId: string,
+  docsRevision: number,
 ): Promise<DocsReadyOutcome> {
   const db = getDb();
   const now = new Date().toISOString();
@@ -54,7 +57,7 @@ export async function setDocsReady(
    */
   const { data: state, error: stateError } = await db
     .from('trips')
-    .select('docs_ready_at, docs_recheck_required, employees!trips_docs_ready_by_fkey(display_name)')
+    .select('docs_ready_at, docs_recheck_required, docs_revision, employees!trips_docs_ready_by_fkey(display_name)')
     .eq('id', tripId)
     .maybeSingle<DocsStateRow>();
 
@@ -63,7 +66,12 @@ export async function setDocsReady(
     return { ok: false, reason: 'Не удалось прочитать заявку. Попробуйте ещё раз.' };
   }
 
-  if (state && state.docs_ready_at !== null && !state.docs_recheck_required) {
+  if (!state) return { ok: false, reason: 'Заявка не найдена.' };
+  if (state.docs_revision !== docsRevision) {
+    return { ok: false, stale: true, reason: 'Заявка изменилась. Откройте актуальную версию.' };
+  }
+
+  if (state.docs_ready_at !== null && !state.docs_recheck_required) {
     const who = state.employees?.display_name;
     return {
       ok: false,
@@ -86,7 +94,10 @@ export async function setDocsReady(
       updated_at: now,
     })
     .eq('id', tripId)
+    .eq('docs_revision', docsRevision)
+    .is('keys_issued_at', null)
     .in('status', ['booked', 'docs_ready'])
+    .or('docs_ready_at.is.null,docs_recheck_required.is.true')
     .select('id')
     .returns<{ id: number }[]>();
 
@@ -98,7 +109,8 @@ export async function setDocsReady(
   if ((updated ?? []).length === 0) {
     return {
       ok: false,
-      reason: 'Заявка уже закрыта, отменена или в поездке — отметка ничего не изменит.',
+      stale: true,
+      reason: 'Состояние заявки изменилось. Откройте актуальную версию.',
     };
   }
 
@@ -113,13 +125,14 @@ export async function setDocsReady(
     console.error(`Поездка #${tripId}: событие о документах не записано`, eventError);
   }
 
-  await notifyDocsReady(tripId);
+  await notifyDocsReady(tripId, docsRevision);
 
   // Карточка К2 с кнопкой «Документы готовы» лежит в чате у каждого
   // финотдела: заменяем её итогом, иначе кнопку нажмут ещё раз.
   await retireTripCards(tripId, ['K3'], {
     title: 'Документы готовы',
     note: 'Отметку уже поставили — автор получил сообщение забрать документы и ключи на рецепции.',
+    throughDocsRevision: docsRevision,
   });
 
   return { ok: true };

@@ -38,10 +38,6 @@ const CODE_LIFETIME_MS = 24 * 60 * 60 * 1000;
  */
 const CODE_DIGITS = 6;
 
-/** Сколько неудачных попыток разрешено одному чату и за какое время. */
-const MAX_FAILED_ATTEMPTS = 5;
-const ATTEMPT_WINDOW_MS = 60 * 60 * 1000;
-
 export interface IssuedCode {
   code: string;
   expiresAt: string;
@@ -86,19 +82,6 @@ export async function issueCode(driverId: string, createdBy: string): Promise<Is
   }
 
   throw new Error('Не удалось подобрать свободный код. Попробуйте ещё раз.');
-}
-
-interface ClaimedCodeRow {
-  driver_id: string;
-}
-
-interface DriverNameRow {
-  full_name: string;
-}
-
-interface AttemptsRow {
-  failed_count: number;
-  window_started_at: string;
 }
 
 const CODE_PATTERN = new RegExp(`^\\d{${CODE_DIGITS}}$`);
@@ -184,124 +167,24 @@ export async function replyToDriver(sender: TelegramSender, text: string): Promi
 
 /** Привязать чат к водителю по коду. */
 async function bindByCode(code: string, sender: TelegramSender): Promise<string> {
-  const db = getDb();
-
-  if (await isBlocked(sender.chatId)) {
+  const { data, error } = await getDb().rpc('bind_telegram_driver', {
+    p_chat: sender.chatId,
+    p_code: code,
+    p_username: sender.username,
+    p_display_name: sender.displayName,
+  });
+  if (error || !data) {
+    console.error('Telegram: не удалось выполнить привязку', { code: error?.code });
+    return 'Привязка временно недоступна. Попробуйте позже.';
+  }
+  if (data.status === 'blocked') {
     return 'Слишком много неверных попыток. Попробуйте через час.';
   }
-
-  // Код гасится тем же запросом, которым проверяется: если два человека введут
-  // его одновременно, строку получит только первый.
-  const { data: claimed, error: claimError } = await db
-    .from('driver_link_codes')
-    .update({ used_at: new Date().toISOString() })
-    .eq('code', code)
-    .is('used_at', null)
-    .gt('expires_at', new Date().toISOString())
-    .select('driver_id')
-    .returns<ClaimedCodeRow[]>();
-
-  if (claimError) {
-    throw new Error(`Не удалось проверить код: ${claimError.message}`);
-  }
-
-  const driverId = claimed?.[0]?.driver_id;
-  if (!driverId) {
-    await countFailure(sender.chatId);
+  if (data.status === 'invalid') {
     return 'Код не подошёл: он действует сутки и вводится один раз. Попросите в АХО новый.';
   }
-
-  // Этот же Telegram мог быть привязан к другому водителю — например, телефон
-  // передали другому человеку. chat_id уникален, поэтому прежнюю привязку
-  // снимаем, иначе вставка упадёт.
-  const { error: detachError } = await db
-    .from('drivers')
-    .update({
-      telegram_chat_id: null,
-      telegram_linked_at: null,
-      telegram_username: null,
-      telegram_display_name: null,
-    })
-    .eq('telegram_chat_id', sender.chatId)
-    .neq('id', driverId);
-
-  if (detachError) {
-    throw new Error(`Не удалось снять прежнюю привязку: ${detachError.message}`);
+  if (data.status !== 'linked' || typeof data.name !== 'string') {
+    return 'Привязка временно недоступна. Попробуйте позже.';
   }
-
-  const { data: driver, error: linkError } = await db
-    .from('drivers')
-    .update({
-      telegram_chat_id: sender.chatId,
-      telegram_linked_at: new Date().toISOString(),
-      telegram_username: sender.username,
-      telegram_display_name: sender.displayName,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', driverId)
-    .select('full_name')
-    .returns<DriverNameRow[]>();
-
-  if (linkError) {
-    throw new Error(`Не удалось привязать Telegram: ${linkError.message}`);
-  }
-
-  await db.from('telegram_link_attempts').delete().eq('chat_id', sender.chatId);
-
-  const name = driver?.[0]?.full_name ?? 'водитель';
-  return `Вы подключены как ${name}. Сюда будут приходить назначения на поездки.`;
-}
-
-/** Исчерпал ли чат попытки в текущем окне. */
-async function isBlocked(chatId: number): Promise<boolean> {
-  const { data, error } = await getDb()
-    .from('telegram_link_attempts')
-    .select('failed_count, window_started_at')
-    .eq('chat_id', chatId)
-    .maybeSingle<AttemptsRow>();
-
-  if (error) {
-    // Ошибку счётчика наружу не пускаем: иначе его сбой закрыл бы подключение
-    // совсем. В логах она останется.
-    console.error('Telegram: не удалось прочитать счётчик попыток', error);
-    return false;
-  }
-
-  if (!data) {
-    return false;
-  }
-
-  const windowFresh = Date.now() - new Date(data.window_started_at).getTime() < ATTEMPT_WINDOW_MS;
-  return windowFresh && data.failed_count >= MAX_FAILED_ATTEMPTS;
-}
-
-/** Засчитать неудачную попытку. Истёкшее окно начинается заново. */
-async function countFailure(chatId: number): Promise<void> {
-  const db = getDb();
-  const now = new Date();
-
-  const { data, error } = await db
-    .from('telegram_link_attempts')
-    .select('failed_count, window_started_at')
-    .eq('chat_id', chatId)
-    .maybeSingle<AttemptsRow>();
-
-  if (error) {
-    console.error('Telegram: не удалось прочитать счётчик попыток', error);
-    return;
-  }
-
-  const windowFresh =
-    data !== null && now.getTime() - new Date(data.window_started_at).getTime() < ATTEMPT_WINDOW_MS;
-
-  const { error: writeError } = await db.from('telegram_link_attempts').upsert({
-    chat_id: chatId,
-    failed_count: windowFresh ? data.failed_count + 1 : 1,
-    window_started_at: windowFresh ? data.window_started_at : now.toISOString(),
-    updated_at: now.toISOString(),
-  });
-
-  if (writeError) {
-    console.error('Telegram: не удалось записать попытку', writeError);
-  }
+  return `Вы подключены как ${data.name}. Сюда будут приходить назначения на поездки.`;
 }

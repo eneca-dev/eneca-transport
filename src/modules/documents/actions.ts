@@ -20,6 +20,7 @@ import type { DocumentQueueItem } from './queries';
  */
 
 const tripIdSchema = z.number().int().positive('Непонятный номер заявки');
+const docsRevisionSchema = z.number().int().positive();
 
 function failure(error: unknown, fallback: string): ActionResult<never> {
   if (error instanceof AccessError) {
@@ -50,6 +51,7 @@ export async function loadDocumentQueue(
 export async function markDocsReady(
   token: string,
   tripId: number,
+  docsRevision: number,
 ): Promise<ActionResult<DocumentQueueItem[]>> {
   try {
     const employee = await requireRole(token, 'finance', 'aho');
@@ -59,7 +61,12 @@ export async function markDocsReady(
       return { success: false, error: parsed.error.issues[0].message };
     }
 
-    const outcome = await setDocsReady(parsed.data, employee.id);
+    const revision = docsRevisionSchema.safeParse(docsRevision);
+    if (!revision.success) {
+      return { success: false, error: 'Откройте актуальную заявку, чтобы проверить документы.' };
+    }
+
+    const outcome = await setDocsReady(parsed.data, employee.id, revision.data);
 
     if (!outcome.ok) {
       return { success: false, error: outcome.reason };
