@@ -446,6 +446,65 @@ export function cardK5(
 }
 
 /** К15: автору и АХО — ключи не сданы. */
+/** Строка сводки рецепции: слева время и действие, справа поездка. */
+export interface ReceptionLine {
+  /** «Выдать 07:00», «Просрочено с 06.12 19:00». */
+  when: string;
+  /** «54/07.12 · Polo 1646 · Петров». */
+  what: string;
+}
+
+export interface ReceptionSummary {
+  /** «7 декабря, понедельник». */
+  day: string;
+  issues: ReceptionLine[];
+  returns: ReceptionLine[];
+  early: ReceptionLine[];
+  overdue: ReceptionLine[];
+}
+
+/**
+ * Сколько строк помещается в карточку.
+ *
+ * Остальное считается и называется числом: сводка нужна, чтобы человек понял,
+ * много ли сегодня работы, а разбираться он идёт на экран.
+ */
+const SUMMARY_LIMIT = 10;
+
+/**
+ * К6: утренняя сводка рецепции.
+ *
+ * Порядок строк тот же, что на экране Э4 — выдача, возврат, досрочные,
+ * просроченные. Карточка и экран должны называть одно и то же одинаково,
+ * иначе человек ищет в списке то, чего там нет.
+ */
+export function cardK6(summary: ReceptionSummary): unknown {
+  const lines = [...summary.issues, ...summary.returns, ...summary.early, ...summary.overdue];
+  const shown = lines.slice(0, SUMMARY_LIMIT);
+  const hidden = lines.length - shown.length;
+  const toAccept = summary.returns.length + summary.early.length;
+
+  const counts = [
+    summary.issues.length > 0 ? `выдать ${summary.issues.length}` : null,
+    toAccept > 0 ? `принять ${toAccept}` : null,
+    summary.overdue.length > 0 ? `просрочено ${summary.overdue.length}` : null,
+  ].filter((part): part is string => part !== null);
+
+  const note = hidden > 0
+    ? `И ещё ${hidden} — на экране рецепции.`
+    : summary.overdue.length > 0
+      ? 'Просроченные остаются в списке, пока ключи не приняты.'
+      : undefined;
+
+  return buildCard({
+    title: 'Рецепция: сегодня',
+    subtitle: `${summary.day} · ${counts.join(' · ')}`,
+    facts: shown.map((line) => ({ title: line.when, value: line.what })),
+    note,
+    actions: [{ kind: 'screen', title: 'Открыть экран рецепции', screen: 'reception' }],
+  });
+}
+
 export function cardK15(trip: TripCardData, returnBy: string, odometerIn: boolean): unknown {
   return buildCard({
     title: odometerIn

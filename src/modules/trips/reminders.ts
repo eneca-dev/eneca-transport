@@ -9,6 +9,7 @@ import { getDb } from '@/config/supabase';
 import { formatMoment, formatWhenAhead } from '@/lib/datetime';
 import { listEmployeesByRole } from '@/modules/employees/queries';
 import { deliverOnce } from '@/modules/notifications/outbox';
+import { notifyReceptionDay } from '@/modules/reception/notify';
 
 import { nextWorkingStart } from './askWindow';
 import {
@@ -264,11 +265,14 @@ export interface RemindersResult {
   dayBefore: number;
   /** Поездок с несданными ключами. */
   overdue: number;
+  /** Кому ушла утренняя сводка рецепции. */
+  reception: number;
 }
 
 export async function runReminders(now = new Date()): Promise<RemindersResult> {
   return {
     dayBefore: await remindDayBefore(now),
     overdue: await remindOverdue(now),
+    reception: await notifyReceptionDay(now),
   };
 }
