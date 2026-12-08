@@ -8,7 +8,7 @@ import {
   editTelegramMessage,
   sendTelegramMessage,
 } from '@/lib/bots/telegram';
-import { acceptCondition, acceptFuel, acceptNote, askReturnStep } from './driverReturn';
+import { acceptCondition, acceptFuel, acceptFuelPlace, acceptNote, askReturnStep } from './driverReturn';
 import {
   messageDriverConfirmedByAho,
   messageT1,
@@ -362,6 +362,7 @@ async function handleReturnCallback(callback: DriverCallback, action: string, tr
     action === 'start' ? await askReturnStep(driver.id, tripId)
       : action === 'skip' ? await acceptNote(driver.id, '', tripId)
         : action === 'fuel_skip' ? await acceptFuel(driver.id, '', tripId)
+          : action === 'place_skip' ? await acceptFuelPlace(driver.id, '', tripId)
           : await acceptCondition(driver.id, action === 'ok', tripId);
 
   if (!reply) {
@@ -596,7 +597,7 @@ export async function handleDriverCallback(callback: DriverCallback): Promise<vo
   }
 
   // Кнопки диалога возврата: состояние машины, пропуск примечания, начало.
-  const returned = /^return:(start|ok|remark|skip|fuel_skip):(\d+)$/.exec(callback.data);
+  const returned = /^return:(start|ok|remark|skip|fuel_skip|place_skip):(\d+)$/.exec(callback.data);
   if (returned && Number.isSafeInteger(Number(returned[2]))) {
     await handleReturnCallback(callback, returned[1], Number(returned[2]));
     return;

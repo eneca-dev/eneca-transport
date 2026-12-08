@@ -125,9 +125,12 @@ export function messageT5Condition(odometerKm: number, distanceKm: number): stri
 export function messageT5Fuel(): string {
   return [
     'Заправляли машину в этой поездке?',
-    'Если да — напишите литры, можно через запятую с местом заправки ' +
-      '(например «35» или «35, АЗС на Карницкого»). Если нет — нажмите кнопку.',
+    'Если да — напишите, сколько литров, например «35» или «35,5». Если нет — нажмите кнопку.',
   ].join('\n');
+}
+
+export function messageT5FuelPlace(): string {
+  return 'Где заправлялись? Напишите АЗС или адрес, например «Белоруснефть на Карницкого», или нажмите «Пропустить».';
 }
 
 export function messageT5Note(conditionOk: boolean): string {

@@ -373,25 +373,28 @@ export function cardK8(
         wrap: true,
         spacing: 'None',
       },
-      {
-        type: 'TextBlock',
-        text: 'Всё в порядке с машиной?',
-        weight: 'Bolder',
-        wrap: true,
-        spacing: 'Medium',
-      },
+      // Без style: 'tel' — на телефонной клавиатуре iPhone нет запятой, и
+      // «35,5» не ввести.
       {
         type: 'Input.Text',
         id: 'fuelLiters',
         label: 'Заправка, литры',
-        placeholder: 'необязательно',
-        style: 'tel',
+        placeholder: 'необязательно, например 35,5',
       },
       {
         type: 'Input.Text',
         id: 'fuelPlace',
         label: 'Место заправки',
         placeholder: 'необязательно',
+      },
+      // Вопрос стоит над примечанием и кнопками «Да» / «Есть замечание»:
+      // ответ на него — эти кнопки, к заправке он не относится.
+      {
+        type: 'TextBlock',
+        text: 'Всё в порядке с машиной?',
+        weight: 'Bolder',
+        wrap: true,
+        spacing: 'Medium',
       },
       {
         type: 'Input.Text',
@@ -430,8 +433,8 @@ export function cardK8(
 /**
  * К5: автору — накануне выезда, 17:00.
  *
- * `when` — «Завтра» или «В понедельник»: в пятницу напоминание уходит сразу
- * о выходных и начале недели, потому что в субботу и воскресенье мы молчим.
+ * `when` — «Завтра», «В субботу» и т. п.: начало строки считается от минских
+ * суток выезда.
  */
 export function cardK5(
   trip: TripCardData,

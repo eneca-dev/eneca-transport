@@ -6,6 +6,7 @@ import {
   messageT5Condition,
   messageT5Done,
   messageT5Fuel,
+  messageT5FuelPlace,
   messageT5Note,
   messageT5Odometer,
   messageT5TooLow,
@@ -33,6 +34,7 @@ import type { InlineButton } from '@/lib/bots/telegram';
 const DONE_EVENT = 'driver_return_completed';
 /** Отметка, что шаг о заправке пройден — отвечен или пропущен. */
 const FUEL_EVENT = 'driver_return_fuel_submitted';
+const FUEL_PLACE_EVENT = 'driver_return_fuel_place_submitted';
 
 export interface DriverTripRow {
   id: number;
@@ -56,7 +58,7 @@ const SELECT =
   'odometer_end_km, condition_ok, fuel_liters, fuel_place, car_id, cars(plate, model), ' +
   'employees!trips_author_id_fkey(display_name)';
 
-export type ReturnStep = 'odometer' | 'condition' | 'fuel' | 'note' | 'done';
+export type ReturnStep = 'odometer' | 'condition' | 'fuel' | 'fuel_place' | 'note' | 'done';
 
 /** Реплика бота: текст и, если нужно, кнопки под ним. */
 export interface BotReply {
@@ -117,7 +119,14 @@ export async function returnStep(trip: DriverTripRow): Promise<ReturnStep> {
   if (await isCompleted(trip.id)) {
     return 'done';
   }
-  return (await hasEvent(trip.id, FUEL_EVENT)) ? 'note' : 'fuel';
+  if (!(await hasEvent(trip.id, FUEL_EVENT))) {
+    return 'fuel';
+  }
+  // Место спрашиваем, только если заправлялись и место ещё не названо.
+  if (trip.fuel_liters !== null && trip.fuel_place === null && !(await hasEvent(trip.id, FUEL_PLACE_EVENT))) {
+    return 'fuel_place';
+  }
+  return 'note';
 }
 
 const MAX_FUEL_LITERS = 2000;
@@ -135,6 +144,10 @@ function skipButton(tripId: number): InlineButton[] {
 
 function fuelSkipButton(tripId: number): InlineButton[] {
   return [{ text: 'Не заправлял', data: `return:fuel_skip:${tripId}` }];
+}
+
+function placeSkipButton(tripId: number): InlineButton[] {
+  return [{ text: 'Пропустить', data: `return:place_skip:${tripId}` }];
 }
 
 /** Вопрос, соответствующий текущему шагу. */
@@ -158,6 +171,8 @@ function prompt(trip: DriverTripRow, step: ReturnStep): BotReply {
       };
     case 'fuel':
       return { text: messageT5Fuel(), buttons: fuelSkipButton(trip.id) };
+    case 'fuel_place':
+      return { text: messageT5FuelPlace(), buttons: placeSkipButton(trip.id) };
     case 'note':
       return {
         text: messageT5Note(trip.condition_ok !== false),
@@ -273,10 +288,11 @@ export async function acceptCondition(
 }
 
 /**
- * Ответ на вопрос о заправке — текстом («35» или «35, АЗС на Карницкого») или
- * пропуском. Необязательный шаг: отметка о его прохождении ставится в журнал
- * поездки независимо от того, была заправка или нет, иначе бот спрашивал бы
- * повторно.
+ * Ответ на вопрос о заправке — числом литров («35», «35,5», «35 л») или
+ * кнопкой «Не заправлял». Отметка о прохождении шага ставится в журнал
+ * поездки в обоих случаях, иначе бот спрашивал бы повторно. Если водитель
+ * по привычке дописал место через запятую, оно тоже записывается, и вопрос
+ * о месте уже не задаётся.
  */
 export async function acceptFuel(
   driverId: string,
@@ -299,7 +315,7 @@ export async function acceptFuel(
     const match = /^(\d+(?:[.,]\d+)?)(?:\s*л[а-яё.]*)?(?:\s*[,;]\s*([\s\S]+))?$/i.exec(trimmed);
     const liters = match ? Number(match[1].replace(',', '.')) : NaN;
     if (!Number.isFinite(liters) || liters <= 0 || liters > MAX_FUEL_LITERS) {
-      return { text: 'Не могу разобрать литры. Напишите число, например «35», или нажмите кнопку «Не заправлял».' };
+      return { text: 'Не могу разобрать литры. Напишите только число, например «35» или «35,5», или нажмите кнопку «Не заправлял».' };
     }
     fuelLiters = Math.round(liters * 10) / 10;
     fuelPlace = match?.[2]?.trim().slice(0, 200) || null;
@@ -329,10 +345,53 @@ export async function acceptFuel(
     return { text: 'Не получилось записать. Попробуйте ещё раз.' };
   }
 
-  return {
-    text: messageT5Note(trip.condition_ok !== false),
-    buttons: trip.condition_ok !== false ? skipButton(trip.id) : undefined,
-  };
+  return prompt(
+    { ...trip, fuel_liters: fuelLiters, fuel_place: fuelPlace },
+    fuelLiters !== null && fuelPlace === null ? 'fuel_place' : 'note',
+  );
+}
+
+/** Место заправки — текстом или кнопкой «Пропустить». */
+export async function acceptFuelPlace(
+  driverId: string,
+  text: string,
+  expectedTripId?: number,
+): Promise<BotReply | null> {
+  const trip = await activeTrip(driverId, expectedTripId);
+
+  if (!trip || (await returnStep(trip)) !== 'fuel_place') {
+    return null;
+  }
+
+  const place = text.trim().slice(0, 200) || null;
+
+  if (place) {
+    const { error } = await getDb()
+      .from('trips')
+      .update({ fuel_place: place, updated_at: new Date().toISOString() })
+      .eq('id', trip.id)
+      .eq('driver_id', driverId)
+      .eq('status', 'in_trip');
+
+    if (error) {
+      console.error(`Поездка #${trip.id}: не удалось записать место заправки`, error);
+      return { text: 'Не получилось записать. Попробуйте ещё раз.' };
+    }
+  }
+
+  const { error: eventError } = await getDb().from('trip_events').insert({
+    trip_id: trip.id,
+    kind: FUEL_PLACE_EVENT,
+    payload: { fuel_place: place },
+    actor_driver: driverId,
+  });
+
+  if (eventError) {
+    console.error(`Поездка #${trip.id}: отметка о месте заправки не записана`, eventError);
+    return { text: 'Не получилось записать. Попробуйте ещё раз.' };
+  }
+
+  return prompt(trip, 'note');
 }
 
 /**

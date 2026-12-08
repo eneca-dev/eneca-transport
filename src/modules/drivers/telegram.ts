@@ -5,6 +5,7 @@ import { randomInt } from 'node:crypto';
 import { getDb } from '@/config/supabase';
 import {
   acceptFuel,
+  acceptFuelPlace,
   acceptNote,
   acceptOdometer,
   askReturnStep,
@@ -120,10 +121,15 @@ export async function replyToDriver(sender: TelegramSender, text: string): Promi
       }
     }
 
-    // Текст на шаге заправки — литры, с местом через запятую или без.
+    // Текст на шаге заправки — литры, на следующем — место заправки.
     const fuel = await acceptFuel(driver.id, message);
     if (fuel) {
       return fuel;
+    }
+
+    const place = await acceptFuelPlace(driver.id, message);
+    if (place) {
+      return place;
     }
 
     // Любой другой текст во время возврата — это примечание.
