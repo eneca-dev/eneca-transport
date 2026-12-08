@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useState, useTransition } from 'react';
 
-import { BADGE, BADGE_DOT, BUTTON_PRIMARY, BUTTON_SECONDARY, FIELD } from '@/components/controls';
+import { BADGE, BADGE_DOT, BUTTON_PRIMARY_SM, BUTTON_SECONDARY, FIELD } from '@/components/controls';
 import { useTeamsAuth } from '@/components/TeamsAuth';
 import { formatDayRange } from '@/lib/datetime';
 import { toMinskDate } from '@/modules/trips/booking';
@@ -16,8 +16,8 @@ import type { FilterOption, HistoryResult } from './queries';
 /**
  * Э7 «История поездок».
  *
- * Выгрузка в Excel — по текущим фильтрам, в формате бумажного журнала выездов
- * (дата, машина, водитель, город следования, пробег, заправка, примечание).
+ * Выгрузка в Excel — по текущим фильтрам, по машинам или по водителям: лист на
+ * каждую машину или водителя в формате бумажного журнала выездов.
  * Файл строит отдельный route handler `/api/history/export`: Server Action
  * отдаёт JSON, а здесь нужен бинарный файл.
  */
@@ -55,7 +55,7 @@ export function HistoryScreen() {
   const [result, setResult] = useState<HistoryResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
-  const [exporting, setExporting] = useState(false);
+  const [exporting, setExporting] = useState<'car' | 'driver' | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
   const load = useCallback(
@@ -93,8 +93,8 @@ export function HistoryScreen() {
     [getToken],
   );
 
-  async function exportToExcel() {
-    setExporting(true);
+  async function exportToExcel(groupBy: 'car' | 'driver') {
+    setExporting(groupBy);
     setExportError(null);
     try {
       const token = await getToken();
@@ -108,6 +108,7 @@ export function HistoryScreen() {
           driverId: driverId || null,
           employeeId: employeeId || null,
           department: department || null,
+          groupBy,
         }),
       });
 
@@ -120,7 +121,7 @@ export function HistoryScreen() {
       const blob = await response.blob();
       const carLabel = options.cars.find((car) => car.id === carId)?.label;
       const driverLabel = options.drivers.find((driver) => driver.id === driverId)?.label;
-      const name = carLabel ?? driverLabel ?? 'все';
+      const name = carLabel ?? driverLabel ?? (groupBy === 'car' ? 'по машинам' : 'по водителям');
 
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -131,7 +132,7 @@ export function HistoryScreen() {
     } catch {
       setExportError('Не удалось связаться с сервером. Попробуйте ещё раз.');
     } finally {
-      setExporting(false);
+      setExporting(null);
     }
   }
 
@@ -261,14 +262,23 @@ export function HistoryScreen() {
           >
             {pending ? 'Загружаю…' : 'Показать'}
           </button>
-          <button
-            type="button"
-            onClick={exportToExcel}
-            disabled={exporting}
-            className={BUTTON_PRIMARY}
-          >
-            {exporting ? 'Готовлю файл…' : 'Выгрузить в Excel'}
-          </button>
+          {(['car', 'driver'] as const).map((groupBy) => (
+            <button
+              key={groupBy}
+              type="button"
+              onClick={() => exportToExcel(groupBy)}
+              disabled={exporting !== null}
+              // Рамка прозрачная: у «Показать» она есть, и без неё кнопки
+              // разойдутся по высоте на два пикселя.
+              className={`${BUTTON_PRIMARY_SM} border border-transparent`}
+            >
+              {exporting === groupBy
+                ? 'Готовлю файл…'
+                : groupBy === 'car'
+                  ? 'Excel по машинам'
+                  : 'Excel по водителям'}
+            </button>
+          ))}
           {exportError && <span className="text-sm text-bad-fg">{exportError}</span>}
         </div>
       </div>

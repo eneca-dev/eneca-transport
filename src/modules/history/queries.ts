@@ -32,7 +32,9 @@ export interface HistoryRow {
   endsAt: string;
   route: string;
   authorName: string;
+  driverId: string | null;
   driverName: string | null;
+  carId: string | null;
   carLabel: string | null;
   distanceKm: number | null;
   odometerStartKm: number | null;
@@ -56,6 +58,8 @@ interface Row {
   ends_at: string;
   route: string;
   author_id: string;
+  car_id: string | null;
+  driver_id: string | null;
   distance_km: number | null;
   odometer_start_km: number | null;
   odometer_end_km: number | null;
@@ -69,7 +73,7 @@ interface Row {
 }
 
 const SELECT =
-  'id, status, starts_at, ends_at, route, author_id, distance_km, ' +
+  'id, status, starts_at, ends_at, route, author_id, car_id, driver_id, distance_km, ' +
   'odometer_start_km, odometer_end_km, return_note, condition_ok, ' +
   'fuel_liters, fuel_place, ' +
   'cars(plate, model), drivers(full_name), ' +
@@ -148,7 +152,9 @@ export async function listHistory(filters: HistoryFilters): Promise<HistoryResul
       endsAt: row.ends_at,
       route: row.route,
       authorName: row.employees?.display_name ?? '—',
+      driverId: row.driver_id,
       driverName: row.drivers?.full_name ?? null,
+      carId: row.car_id,
       carLabel: row.cars ? `${row.cars.model} ${row.cars.plate}` : null,
       distanceKm: row.distance_km,
       odometerStartKm: row.odometer_start_km,

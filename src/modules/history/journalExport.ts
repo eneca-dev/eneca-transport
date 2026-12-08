@@ -5,22 +5,23 @@ import { toMinskDate } from '@/modules/trips/booking';
 import type { HistoryRow } from './queries';
 
 /**
- * Лист «Журнал выездов» — по образцу бумажного журнала, который ведётся в
- * каждой машине (`журнал выездов для бота.xlsx`): крупный заголовок и период,
- * строка с автомобилем, ниже таблица в рамке.
+ * Выгрузка журнала выездов: один файл, в нём по листу на каждую машину или
+ * каждого водителя — по образцу бумажного журнала, который ведётся в каждой
+ * машине (`журнал выездов для бота.xlsx`). Первый лист — итог по всем.
  *
- * Колонка, по которой отфильтровали, уходит в шапку, как в бумажном журнале:
- * в журнале машины нет колонки «Машина», в журнале водителя — «Водитель».
+ * Колонка, по которой разложено, уходит в шапку листа, как в бумажном журнале:
+ * в журнале машины нет колонки «Автомобиль», в журнале водителя — «Водитель».
  *
  * Отдельно от route handler, чтобы ровно этот же код можно было прогнать на
  * тестовых данных скриптом, без вкладки Teams и без базы.
  */
 
+export type JournalGroupBy = 'car' | 'driver';
+
 export interface JournalOptions {
   since: string;
   until: string;
-  carLabel: string | null;
-  driverLabel: string | null;
+  groupBy: JournalGroupBy;
 }
 
 const MONTHS = [
@@ -101,19 +102,118 @@ const THIN: Partial<ExcelJS.Borders> = {
   right: { style: 'thin' },
 };
 
+const PAGE_SETUP: Partial<ExcelJS.PageSetup> = {
+  orientation: 'landscape',
+  paperSize: 9,
+  fitToPage: true,
+  fitToWidth: 1,
+  fitToHeight: 0,
+};
+
 const HEADER_ROW = 6;
 
-export function buildJournalWorkbook(rows: HistoryRow[], options: JournalOptions): ExcelJS.Workbook {
-  // Отменённые поездки не выезжали — в журнал выездов они не попадают.
-  // Журнал заполняется по порядку дней, а история на экране — от новых к старым.
-  const closed = rows
-    .filter((row) => row.status === 'closed')
-    .sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+interface Group {
+  /** Подпись в шапке листа и в итоге. */
+  label: string;
+  /** Подпись строки 3: «Автомобиль, государственный номер:» или «Водитель:». */
+  subject: string;
+  /** Колонка, которая на этом листе не нужна — она в шапке. */
+  omit: 'car' | 'driver' | null;
+  rows: HistoryRow[];
+}
 
+function groupRows(rows: HistoryRow[], groupBy: JournalGroupBy): Group[] {
+  const groups = new Map<string, Group>();
+
+  for (const row of rows) {
+    const key = groupBy === 'car' ? row.carId : row.driverId;
+    const id = key ?? 'none';
+
+    if (!groups.has(id)) {
+      groups.set(id, groupBy === 'car'
+        ? key
+          ? { label: row.carLabel ?? '—', subject: 'Автомобиль, государственный номер:', omit: 'car', rows: [] }
+          : { label: 'Машина не выбрана', subject: 'Машина не выбрана', omit: null, rows: [] }
+        : key
+          ? { label: row.driverName ?? '—', subject: 'Водитель:', omit: 'driver', rows: [] }
+          // Поездки, где за рулём был сам сотрудник, — отдельным листом,
+          // чтобы в выгрузке по водителям не пропал ни один выезд.
+          : { label: 'Без водителя', subject: 'Ехали сами, без водителя', omit: null, rows: [] });
+    }
+    groups.get(id)?.rows.push(row);
+  }
+
+  return [...groups.entries()]
+    .sort(([a, x], [b, y]) => (a === 'none' ? 1 : b === 'none' ? -1 : x.label.localeCompare(y.label, 'ru')))
+    .map(([, group]) => group);
+}
+
+/** Имя листа Excel: до 31 знака, без []:*?/\ и без повторов. */
+function sheetName(label: string, taken: Set<string>): string {
+  const base = label.replace(/[[\]:*?/\\]/g, ' ').trim().slice(0, 31) || 'Лист';
+  let name = base;
+  for (let n = 2; taken.has(name.toLowerCase()); n += 1) {
+    const suffix = ` (${n})`;
+    name = base.slice(0, 31 - suffix.length) + suffix;
+  }
+  taken.add(name.toLowerCase());
+  return name;
+}
+
+function totals(rows: HistoryRow[]): { km: number; fuel: number } {
+  return {
+    km: rows.reduce((sum, row) => sum + (row.distanceKm ?? 0), 0),
+    fuel: Math.round(rows.reduce((sum, row) => sum + (row.fuelLiters ?? 0), 0) * 10) / 10,
+  };
+}
+
+function writeTitle(sheet: ExcelJS.Worksheet, title: string, period: string, last: number): void {
+  sheet.mergeCells(1, 1, 1, last);
+  sheet.getCell(1, 1).value = title;
+  sheet.getCell(1, 1).font = { bold: true, size: 16 };
+  sheet.getCell(1, 1).alignment = { horizontal: 'center' };
+  sheet.getRow(1).height = 24;
+
+  sheet.mergeCells(2, 1, 2, last);
+  sheet.getCell(2, 1).value = period;
+  sheet.getCell(2, 1).font = { bold: true, size: 14 };
+  sheet.getCell(2, 1).alignment = { horizontal: 'center' };
+  sheet.getRow(2).height = 21;
+}
+
+function writeTable(
+  sheet: ExcelJS.Worksheet,
+  headerRow: number,
+  headers: string[],
+  values: (string | number)[][],
+  align: ('left' | 'center')[],
+): void {
+  const header = sheet.getRow(headerRow);
+  headers.forEach((text, index) => {
+    const cell = header.getCell(index + 1);
+    cell.value = text;
+    cell.font = { bold: true };
+    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    cell.border = THIN;
+  });
+  header.height = 45;
+
+  values.forEach((line, offset) => {
+    const row = sheet.getRow(headerRow + 1 + offset);
+    line.forEach((value, index) => {
+      const cell = row.getCell(index + 1);
+      cell.value = value;
+      cell.alignment = { horizontal: align[index], vertical: 'top', wrapText: true };
+      cell.border = THIN;
+    });
+  });
+}
+
+function writeJournalSheet(workbook: ExcelJS.Workbook, name: string, group: Group, period: string): void {
   const columns: Column[] = [
     COLUMNS.date,
-    ...(options.carLabel ? [] : [COLUMNS.car]),
-    ...(options.driverLabel ? [] : [COLUMNS.driver]),
+    ...(group.omit === 'car' ? [] : [COLUMNS.car]),
+    ...(group.omit === 'driver' ? [] : [COLUMNS.driver]),
     COLUMNS.author,
     COLUMNS.route,
     COLUMNS.start,
@@ -124,84 +224,95 @@ export function buildJournalWorkbook(rows: HistoryRow[], options: JournalOptions
   ];
   const last = columns.length;
 
-  const workbook = new ExcelJS.Workbook();
-  const sheet = workbook.addWorksheet('Журнал выездов', {
-    pageSetup: {
-      orientation: 'landscape',
-      paperSize: 9,
-      fitToPage: true,
-      fitToWidth: 1,
-      fitToHeight: 0,
-      printTitlesRow: `${HEADER_ROW}:${HEADER_ROW}`,
-    },
+  const sheet = workbook.addWorksheet(name, {
+    pageSetup: { ...PAGE_SETUP, printTitlesRow: `${HEADER_ROW}:${HEADER_ROW}` },
   });
   sheet.columns = columns.map((column) => ({ width: column.width }));
 
-  const title = options.driverLabel && !options.carLabel ? 'ЖУРНАЛ ВЫЕЗДОВ ВОДИТЕЛЯ' : 'ЖУРНАЛ ВЫЕЗДОВ';
-  sheet.mergeCells(1, 1, 1, last);
-  sheet.getCell(1, 1).value = title;
-  sheet.getCell(1, 1).font = { bold: true, size: 16 };
-  sheet.getCell(1, 1).alignment = { horizontal: 'center' };
-  sheet.getRow(1).height = 24;
-
-  sheet.mergeCells(2, 1, 2, last);
-  sheet.getCell(2, 1).value = periodTitle(options.since, options.until);
-  sheet.getCell(2, 1).font = { bold: true, size: 14 };
-  sheet.getCell(2, 1).alignment = { horizontal: 'center' };
-  sheet.getRow(2).height = 21;
+  writeTitle(sheet, group.omit === 'driver' ? 'ЖУРНАЛ ВЫЕЗДОВ ВОДИТЕЛЯ' : 'ЖУРНАЛ ВЫЕЗДОВ', period, last);
 
   // Строка 3: подпись слева жирным, значение — жирным курсивом, как в образце.
-  const subject: [string, string] | null = options.carLabel
-    ? ['Автомобиль, государственный номер:', options.carLabel]
-    : options.driverLabel
-      ? ['Водитель:', options.driverLabel]
-      : null;
-
-  if (subject) {
+  if (group.omit) {
     sheet.mergeCells(3, 1, 3, 3);
-    sheet.getCell(3, 1).value = subject[0];
+    sheet.getCell(3, 1).value = group.subject;
     sheet.getCell(3, 1).font = { bold: true };
     sheet.mergeCells(3, 4, 3, Math.min(last, 6));
-    sheet.getCell(3, 4).value = subject[1];
+    sheet.getCell(3, 4).value = group.label;
     sheet.getCell(3, 4).font = { bold: true, italic: true };
     sheet.getCell(3, 4).alignment = { horizontal: 'center' };
   } else {
     sheet.mergeCells(3, 1, 3, last);
-    sheet.getCell(3, 1).value = 'Все автомобили и водители';
+    sheet.getCell(3, 1).value = group.subject;
     sheet.getCell(3, 1).font = { bold: true };
   }
 
-  const header = sheet.getRow(HEADER_ROW);
-  columns.forEach((column, index) => {
-    const cell = header.getCell(index + 1);
-    cell.value = column.header;
-    cell.font = { bold: true };
-    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-    cell.border = THIN;
-  });
-  header.height = 45;
+  writeTable(
+    sheet,
+    HEADER_ROW,
+    columns.map((column) => column.header),
+    group.rows.map((row) => columns.map((column) => column.value(row))),
+    columns.map((column) => column.align),
+  );
 
-  closed.forEach((trip, offset) => {
-    const row = sheet.getRow(HEADER_ROW + 1 + offset);
-    columns.forEach((column, index) => {
-      const cell = row.getCell(index + 1);
-      cell.value = column.value(trip);
-      cell.alignment = { horizontal: column.align, vertical: 'top', wrapText: true };
-      cell.border = THIN;
-    });
-  });
-
-  // Итог под таблицей, без рамки: для сверки топлива нужен пробег и литры за
-  // период, а складывать их вручную по строкам — источник ошибок.
-  const totalKm = closed.reduce((sum, row) => sum + (row.distanceKm ?? 0), 0);
-  const totalFuel = closed.reduce((sum, row) => sum + (row.fuelLiters ?? 0), 0);
-  const totalRow = HEADER_ROW + closed.length + 2;
-
+  const { km, fuel } = totals(group.rows);
+  const totalRow = HEADER_ROW + group.rows.length + 2;
   sheet.mergeCells(totalRow, 1, totalRow, last);
   sheet.getCell(totalRow, 1).value =
-    `Итого за период: выездов ${closed.length}, пробег ${totalKm.toLocaleString('ru-RU')} км, ` +
-    `заправлено ${(Math.round(totalFuel * 10) / 10).toLocaleString('ru-RU')} л`;
+    `Итого: выездов ${group.rows.length}, пробег ${km.toLocaleString('ru-RU')} км, ` +
+    `заправлено ${fuel.toLocaleString('ru-RU')} л`;
   sheet.getCell(totalRow, 1).font = { bold: true };
+}
+
+/**
+ * Первый лист — итог: сколько выездов, километров и литров у каждой машины или
+ * водителя. Для сверки топлива его хватает, листы ниже — для подробностей.
+ */
+function writeSummarySheet(workbook: ExcelJS.Workbook, groups: Group[], period: string, groupBy: JournalGroupBy): void {
+  const sheet = workbook.addWorksheet('Итого', { pageSetup: PAGE_SETUP });
+  sheet.columns = [{ width: 34 }, { width: 12 }, { width: 14 }, { width: 16 }];
+
+  writeTitle(sheet, groupBy === 'car' ? 'ИТОГ ПО МАШИНАМ' : 'ИТОГ ПО ВОДИТЕЛЯМ', period, 4);
+
+  if (groups.length === 0) {
+    sheet.mergeCells(4, 1, 4, 4);
+    sheet.getCell(4, 1).value = 'За период выездов нет.';
+    return;
+  }
+
+  const lines = groups.map((group) => {
+    const { km, fuel } = totals(group.rows);
+    return [group.label, group.rows.length, km, fuel];
+  });
+  const all = totals(groups.flatMap((group) => group.rows));
+  lines.push(['Всего', groups.reduce((sum, group) => sum + group.rows.length, 0), all.km, all.fuel]);
+
+  writeTable(
+    sheet,
+    4,
+    [groupBy === 'car' ? 'Автомобиль' : 'Водитель', 'Выездов', 'Пробег, км', 'Заправлено, литры'],
+    lines,
+    ['left', 'center', 'center', 'center'],
+  );
+  sheet.getRow(4 + lines.length).font = { bold: true };
+}
+
+export function buildJournalWorkbook(rows: HistoryRow[], options: JournalOptions): ExcelJS.Workbook {
+  // Отменённые поездки не выезжали — в журнал выездов они не попадают.
+  // Журнал заполняется по порядку дней, а история на экране — от новых к старым.
+  const closed = rows
+    .filter((row) => row.status === 'closed')
+    .sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+
+  const groups = groupRows(closed, options.groupBy);
+  const period = periodTitle(options.since, options.until);
+
+  const workbook = new ExcelJS.Workbook();
+  writeSummarySheet(workbook, groups, period, options.groupBy);
+
+  const taken = new Set(['итого']);
+  for (const group of groups) {
+    writeJournalSheet(workbook, sheetName(group.label, taken), group, period);
+  }
 
   return workbook;
 }

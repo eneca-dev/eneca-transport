@@ -4,12 +4,12 @@ import { z } from 'zod';
 
 import { AccessError, requireRole } from '@/lib/auth/currentEmployee';
 import { buildJournalWorkbook } from '@/modules/history/journalExport';
-import { listHistory, listHistoryFilters } from '@/modules/history/queries';
+import { listHistory } from '@/modules/history/queries';
 
 /**
- * Выгрузка в Excel по машине или по водителю (Э7) — в формате бумажного
- * журнала выездов: дата, машина, водитель, город следования, пробег при
- * выезде и возврате, заправка литры, место заправки, примечание.
+ * Выгрузка в Excel (Э7) по машинам или по водителям — лист на каждую машину
+ * или водителя в формате бумажного журнала выездов. Фильтры экрана сужают
+ * данные, `groupBy` решает, как их разложить.
  *
  * Отдельный route handler, а не Server Action: тот отдаёт JSON, а здесь
  * нужен файл. Токен передаётся так же, как в `/api/auth/me` — в заголовке
@@ -26,6 +26,7 @@ const filtersSchema = z
     driverId: z.string().uuid().nullable(),
     employeeId: z.string().uuid().nullable(),
     department: z.string().trim().max(200).nullable(),
+    groupBy: z.enum(['car', 'driver']),
   })
   .refine((value) => value.until >= value.since, { message: 'Конец периода раньше начала' });
 
@@ -54,25 +55,19 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ success: false, error: parsed.error.issues[0].message }, { status: 400 });
   }
 
-  const { since, until, carId, driverId, employeeId, department } = parsed.data;
+  const { since, until, carId, driverId, employeeId, department, groupBy } = parsed.data;
 
   // Те же фильтры, что на экране: файл должен совпадать с показанным списком.
-  const [{ rows }, options] = await Promise.all([
-    listHistory({
+  const { rows } = await listHistory({
       since,
       until,
       carId: carId ?? undefined,
       driverId: driverId ?? undefined,
       employeeId: employeeId ?? undefined,
       department: department || undefined,
-    }),
-    listHistoryFilters(),
-  ]);
+  });
 
-  const carLabel = carId ? options.cars.find((car) => car.id === carId)?.label ?? null : null;
-  const driverLabel = driverId ? options.drivers.find((driver) => driver.id === driverId)?.label ?? null : null;
-
-  const workbook = buildJournalWorkbook(rows, { since, until, carLabel, driverLabel });
+  const workbook = buildJournalWorkbook(rows, { since, until, groupBy });
   const buffer = await workbook.xlsx.writeBuffer();
   // Имя файла — только ASCII: кириллица в Content-Disposition требует
   // RFC 5987-кодирования, а клиент всё равно переопределяет имя сам.
