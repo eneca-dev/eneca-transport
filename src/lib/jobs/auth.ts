@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { timingSafeEqual } from 'node:crypto';
+
 import { serverEnv } from '@/config/env';
 
 /**
@@ -10,6 +12,13 @@ import { serverEnv } from '@/config/env';
  * Адрес задачи публичный, так что без секрета её мог бы запустить кто угодно.
  */
 export function isJobRequestAuthorized(request: Request): boolean {
-  const header = request.headers.get('authorization');
-  return header === `Bearer ${serverEnv.cronSecret}`;
+  return secretMatches(request.headers.get('authorization'), `Bearer ${serverEnv.cronSecret}`);
+}
+
+/** Сравнение за постоянное время: по скорости отказа секрет не подобрать. */
+export function secretMatches(received: string | null, expected: string): boolean {
+  if (received === null) return false;
+  const a = Buffer.from(received);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
 }

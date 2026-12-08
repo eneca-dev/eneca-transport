@@ -22,6 +22,18 @@ const returnSchema = z.object({
     .min(0, 'Не может быть отрицательным').max(10_000_000, 'Слишком большое значение'),
   conditionOk: z.boolean(),
   note: z.string().trim().max(500, 'Слишком длинное примечание'),
+  // Заправка во время поездки — как в бумажном журнале выездов. Необязательно.
+  // Ноль не принимается: «не заправлялись» — это пустое поле, иначе в журнале
+  // появилась бы заправка на 0 л с местом. Хранится с точностью до 0,1 л.
+  fuelLiters: z.number({ error: 'Литры укажите числом, например 35,5' })
+    .positive('Если не заправлялись, оставьте поле «Заправка» пустым')
+    .max(2000, 'Слишком большое значение заправки')
+    .transform((liters) => Math.round(liters * 10) / 10)
+    .nullable(),
+  fuelPlace: z.string().trim().max(200, 'Слишком длинное значение'),
+}).refine((value) => value.fuelLiters !== null || value.fuelPlace === '', {
+  message: 'Указано место заправки, но не указаны литры',
+  path: ['fuelLiters'],
 });
 
 export type ReturnInput = z.infer<typeof returnSchema>;
@@ -116,6 +128,8 @@ export async function submitReturn(
       odometer_end_km: input.odometerKm,
       condition_ok: input.conditionOk,
       return_note: parsed.data.note || null,
+      fuel_liters: parsed.data.fuelLiters,
+      fuel_place: parsed.data.fuelPlace || null,
       updated_at: now,
     })
     .eq('id', tripId)

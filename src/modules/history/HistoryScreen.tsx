@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useState, useTransition } from 'react';
 
-import { BADGE, BADGE_DOT, BUTTON_SECONDARY, FIELD } from '@/components/controls';
+import { BADGE, BADGE_DOT, BUTTON_PRIMARY, BUTTON_SECONDARY, FIELD } from '@/components/controls';
 import { useTeamsAuth } from '@/components/TeamsAuth';
 import { formatDayRange } from '@/lib/datetime';
 import { toMinskDate } from '@/modules/trips/booking';
@@ -16,8 +16,10 @@ import type { FilterOption, HistoryResult } from './queries';
 /**
  * Э7 «История поездок».
  *
- * Выгрузки в Excel нет: она в требованиях помечена как «желательно» и перенесена
- * в этап 2.
+ * Выгрузка в Excel — по текущим фильтрам, в формате бумажного журнала выездов
+ * (дата, машина, водитель, город следования, пробег, заправка, примечание).
+ * Файл строит отдельный route handler `/api/history/export`: Server Action
+ * отдаёт JSON, а здесь нужен бинарный файл.
  */
 
 /** Период по умолчанию — текущий месяц по минскому календарю. */
@@ -36,20 +38,25 @@ export function HistoryScreen() {
   const [until, setUntil] = useState(period.until);
   const [carId, setCarId] = useState('');
   const [employeeId, setEmployeeId] = useState('');
+  const [driverId, setDriverId] = useState('');
   const [department, setDepartment] = useState('');
 
   const [options, setOptions] = useState<{
     cars: FilterOption[];
     employees: FilterOption[];
+    drivers: FilterOption[];
     departments: string[];
   }>({
     cars: [],
     employees: [],
+    drivers: [],
     departments: [],
   });
   const [result, setResult] = useState<HistoryResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const load = useCallback(
     (filters: {
@@ -57,6 +64,7 @@ export function HistoryScreen() {
       until: string;
       carId: string;
       employeeId: string;
+      driverId: string;
       department: string;
     }) => {
       startTransition(async () => {
@@ -67,6 +75,7 @@ export function HistoryScreen() {
             until: filters.until,
             carId: filters.carId || null,
             employeeId: filters.employeeId || null,
+            driverId: filters.driverId || null,
             department: filters.department || null,
           });
 
@@ -83,6 +92,48 @@ export function HistoryScreen() {
     },
     [getToken],
   );
+
+  async function exportToExcel() {
+    setExporting(true);
+    setExportError(null);
+    try {
+      const token = await getToken();
+      const response = await fetch('/api/history/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          since,
+          until,
+          carId: carId || null,
+          driverId: driverId || null,
+          employeeId: employeeId || null,
+          department: department || null,
+        }),
+      });
+
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null);
+        setExportError(payload?.error ?? 'Не удалось выгрузить файл.');
+        return;
+      }
+
+      const blob = await response.blob();
+      const carLabel = options.cars.find((car) => car.id === carId)?.label;
+      const driverLabel = options.drivers.find((driver) => driver.id === driverId)?.label;
+      const name = carLabel ?? driverLabel ?? 'все';
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `Журнал выездов — ${name} (${since} – ${until}).xlsx`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setExportError('Не удалось связаться с сервером. Попробуйте ещё раз.');
+    } finally {
+      setExporting(false);
+    }
+  }
 
   useEffect(() => {
     startTransition(async () => {
@@ -103,6 +154,7 @@ export function HistoryScreen() {
       until: period.until,
       carId: '',
       employeeId: '',
+      driverId: '',
       department: '',
     });
     // Первая загрузка — за текущий месяц, дальше только по кнопке.
@@ -181,16 +233,43 @@ export function HistoryScreen() {
             ))}
           </select>
         </label>
+        {/* Водитель — отдельное измерение от сотрудника: за рулём бывает тот,
+            кто не оформлял и не заказывал поездку. Нужен для выгрузки «по
+            водителю», а не только для фильтра списка. */}
+        <label className="block">
+          <span className={label}>Водитель</span>
+          <select
+            className={FIELD}
+            value={driverId}
+            onChange={(event) => setDriverId(event.target.value)}
+          >
+            <option value="">все</option>
+            {options.drivers.map((driver) => (
+              <option key={driver.id} value={driver.id}>
+                {driver.label}
+              </option>
+            ))}
+          </select>
+        </label>
 
-        <div className="sm:col-span-3">
+        <div className="flex flex-wrap items-center gap-3 sm:col-span-3">
           <button
             type="button"
-            onClick={() => load({ since, until, carId, employeeId, department })}
+            onClick={() => load({ since, until, carId, employeeId, driverId, department })}
             disabled={pending}
             className={BUTTON_SECONDARY}
           >
             {pending ? 'Загружаю…' : 'Показать'}
           </button>
+          <button
+            type="button"
+            onClick={exportToExcel}
+            disabled={exporting}
+            className={BUTTON_PRIMARY}
+          >
+            {exporting ? 'Готовлю файл…' : 'Выгрузить в Excel'}
+          </button>
+          {exportError && <span className="text-sm text-bad-fg">{exportError}</span>}
         </div>
       </div>
 
@@ -250,6 +329,12 @@ export function HistoryScreen() {
                         {trip.conditionOk === false ? 'Замечание' : 'Примечание'}:{' '}
                       </span>
                       «{trip.returnNote}»
+                    </p>
+                  )}
+                  {trip.fuelLiters !== null && (
+                    <p className="mt-0.5 text-sm text-fg-soft">
+                      Заправка: {trip.fuelLiters.toLocaleString('ru-RU')} л
+                      {trip.fuelPlace ? ` · ${trip.fuelPlace}` : ''}
                     </p>
                   )}
                 </div>

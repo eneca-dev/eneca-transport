@@ -16,6 +16,11 @@ import { decideRemark } from './remarks';
 import type { ActionResult } from '@/lib/types';
 import type { AffectedTrip } from '@/modules/trips/affectedBookings';
 import type { Car } from './queries';
+
+const remarkSchema = z.object({
+  tripId: z.number().int().positive(),
+  decision: z.enum(['handled', 'to_repair']),
+});
 import type { RemarkDecision } from './remarks';
 
 /**
@@ -362,7 +367,10 @@ export async function decideCarRemark(
   try {
     const employee = await requireRole(token, 'aho');
 
-    const outcome = await decideRemark(tripId, decision, employee.id);
+    const parsed = remarkSchema.safeParse({ tripId, decision });
+    if (!parsed.success) return { success: false, error: 'Неверный запрос.' };
+
+    const outcome = await decideRemark(parsed.data.tripId, parsed.data.decision, employee.id);
 
     if (!outcome.ok) {
       return { success: false, error: outcome.reason };

@@ -14,6 +14,8 @@ import { issueCode } from './telegram';
 import type { ActionResult } from '@/lib/types';
 import type { Driver, DriverLinkCode } from './queries';
 
+const uuidSchema = z.string().uuid();
+
 /**
  * Справочник водителей (Э9). Ведёт только АХО.
  *
@@ -141,14 +143,18 @@ export async function deleteDriver(
   try {
     await requireRole(token, 'aho');
 
-    const { error } = await getDb().from('drivers').delete().eq('id', driverId);
+    const id = uuidSchema.safeParse(driverId);
+    if (!id.success) return { success: false, error: 'Водитель не найден.' };
+
+    const { error } = await getDb().from('drivers').delete().eq('id', id.data);
 
     if (error) {
       // 23503 — внешний ключ: у водителя есть поездки.
       const message =
         error.code === '23503'
           ? 'У водителя есть поездки, удалить его нельзя.'
-          : error.message;
+          : 'Не удалось удалить водителя.';
+      if (error.code !== '23503') console.error('Удаление водителя', error);
       return { success: false, error: message };
     }
 
@@ -170,7 +176,10 @@ export async function issueLinkCode(
 ): Promise<ActionResult<CodeResult>> {
   try {
     const employee = await requireRole(token, 'aho');
-    const issued = await issueCode(driverId, employee.id);
+    const id = uuidSchema.safeParse(driverId);
+    if (!id.success) return { success: false, error: 'Водитель не найден.' };
+
+    const issued = await issueCode(id.data, employee.id);
 
     revalidatePath('/drivers');
     return {
@@ -274,10 +283,14 @@ export async function deleteUnavailability(
   try {
     await requireRole(token, 'aho');
 
-    const { error } = await getDb().from('driver_unavailability').delete().eq('id', periodId);
+    const id = uuidSchema.safeParse(periodId);
+    if (!id.success) return { success: false, error: 'Период не найден.' };
+
+    const { error } = await getDb().from('driver_unavailability').delete().eq('id', id.data);
 
     if (error) {
-      return { success: false, error: error.message };
+      console.error('Удаление периода недоступности', error);
+      return { success: false, error: 'Не удалось удалить период.' };
     }
 
     revalidatePath('/drivers');

@@ -7,7 +7,7 @@ import { getDb } from '@/config/supabase';
 import { formatDateLabel, formatMoment, formatTime } from '@/lib/datetime';
 import { listEmployeesByRole } from '@/modules/employees/queries';
 import { deliverOnce } from '@/modules/notifications/outbox';
-import { isMinskWeekend, minskHour } from '@/modules/trips/booking';
+import { minskHour } from '@/modules/trips/booking';
 import { tripLabelFrom } from '@/modules/trips/tripLabel';
 
 import { listReceptionDay } from './queries';
@@ -121,7 +121,7 @@ function toSummary(day: ReceptionDay): ReceptionSummary {
  *
  * В требованиях «каждое утро». Пустую не отправляем: сводка «сегодня ничего»
  * приучает не открывать сообщения, и к тому дню, когда работа появится, её
- * перестанут читать. В выходные рецепция не работает.
+ * перестанут читать. Приходит каждый день, включая выходные (решение 08.12).
  *
  * Данные берутся тем же запросом, что рисует экран Э4: иначе карточка и экран
  * однажды разойдутся, и верить будет нечему.
@@ -130,7 +130,7 @@ function toSummary(day: ReceptionDay): ReceptionSummary {
  * а хвост прошлых дней, и на экране он стоит отдельно по той же причине.
  */
 export async function notifyReceptionDay(now: Date): Promise<number> {
-  if (isMinskWeekend(now) || minskHour(now) !== RECEPTION_SUMMARY_HOUR) {
+  if (minskHour(now) !== RECEPTION_SUMMARY_HOUR) {
     return 0;
   }
 

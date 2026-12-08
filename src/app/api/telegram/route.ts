@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { serverEnv } from '@/config/env';
+import { secretMatches } from '@/lib/jobs/auth';
 import { sendTelegramMessage } from '@/lib/bots/telegram';
 import { replyToDriver } from '@/modules/drivers/telegram';
 import { handleDriverCallback } from '@/modules/trips/notifyDriver';
@@ -34,7 +35,7 @@ const updateSchema = z.object({
  * под сообщением (`callback_query` — ответ на Т1).
  */
 export async function POST(request: Request) {
-  if (request.headers.get('x-telegram-bot-api-secret-token') !== serverEnv.telegramWebhookSecret) {
+  if (!secretMatches(request.headers.get('x-telegram-bot-api-secret-token'), serverEnv.telegramWebhookSecret)) {
     return new Response(null, { status: 401 });
   }
 

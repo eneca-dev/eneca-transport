@@ -5,6 +5,7 @@ import {
   messageMyTrips,
   messageT5Condition,
   messageT5Done,
+  messageT5Fuel,
   messageT5Note,
   messageT5Odometer,
   messageT5TooLow,
@@ -30,6 +31,8 @@ import type { InlineButton } from '@/lib/bots/telegram';
 
 /** Отметка о завершении разговора. Пустое примечание от незаданного вопроса. */
 const DONE_EVENT = 'driver_return_completed';
+/** Отметка, что шаг о заправке пройден — отвечен или пропущен. */
+const FUEL_EVENT = 'driver_return_fuel_submitted';
 
 export interface DriverTripRow {
   id: number;
@@ -41,6 +44,8 @@ export interface DriverTripRow {
   odometer_start_km: number | null;
   odometer_end_km: number | null;
   condition_ok: boolean | null;
+  fuel_liters: number | null;
+  fuel_place: string | null;
   car_id: string | null;
   cars: { plate: string; model: string } | null;
   employees: { display_name: string } | null;
@@ -48,10 +53,10 @@ export interface DriverTripRow {
 
 const SELECT =
   'id, route, starts_at, ends_at, status, driver_confirmation, odometer_start_km, ' +
-  'odometer_end_km, condition_ok, car_id, cars(plate, model), ' +
+  'odometer_end_km, condition_ok, fuel_liters, fuel_place, car_id, cars(plate, model), ' +
   'employees!trips_author_id_fkey(display_name)';
 
-export type ReturnStep = 'odometer' | 'condition' | 'note' | 'done';
+export type ReturnStep = 'odometer' | 'condition' | 'fuel' | 'note' | 'done';
 
 /** Реплика бота: текст и, если нужно, кнопки под ним. */
 export interface BotReply {
@@ -81,12 +86,12 @@ async function activeTrip(driverId: string, expectedTripId?: number): Promise<Dr
   return data;
 }
 
-async function isCompleted(tripId: number): Promise<boolean> {
+async function hasEvent(tripId: number, kind: string): Promise<boolean> {
   const { data, error } = await getDb()
     .from('trip_events')
     .select('trip_id')
     .eq('trip_id', tripId)
-    .eq('kind', DONE_EVENT)
+    .eq('kind', kind)
     .returns<{ trip_id: number }[]>();
 
   if (error) {
@@ -96,6 +101,10 @@ async function isCompleted(tripId: number): Promise<boolean> {
   return (data ?? []).length > 0;
 }
 
+async function isCompleted(tripId: number): Promise<boolean> {
+  return hasEvent(tripId, DONE_EVENT);
+}
+
 export async function returnStep(trip: DriverTripRow): Promise<ReturnStep> {
   if (trip.odometer_end_km === null) {
     return 'odometer';
@@ -103,8 +112,15 @@ export async function returnStep(trip: DriverTripRow): Promise<ReturnStep> {
   if (trip.condition_ok === null) {
     return 'condition';
   }
-  return (await isCompleted(trip.id)) ? 'done' : 'note';
+  // Завершение проверяется раньше заправки: возврат, пройденный до появления
+  // шага заправки, не должен открываться заново.
+  if (await isCompleted(trip.id)) {
+    return 'done';
+  }
+  return (await hasEvent(trip.id, FUEL_EVENT)) ? 'note' : 'fuel';
 }
+
+const MAX_FUEL_LITERS = 2000;
 
 function conditionButtons(tripId: number): InlineButton[] {
   return [
@@ -115,6 +131,10 @@ function conditionButtons(tripId: number): InlineButton[] {
 
 function skipButton(tripId: number): InlineButton[] {
   return [{ text: 'Пропустить', data: `return:skip:${tripId}` }];
+}
+
+function fuelSkipButton(tripId: number): InlineButton[] {
+  return [{ text: 'Не заправлял', data: `return:fuel_skip:${tripId}` }];
 }
 
 /** Вопрос, соответствующий текущему шагу. */
@@ -136,6 +156,8 @@ function prompt(trip: DriverTripRow, step: ReturnStep): BotReply {
         ),
         buttons: conditionButtons(trip.id),
       };
+    case 'fuel':
+      return { text: messageT5Fuel(), buttons: fuelSkipButton(trip.id) };
     case 'note':
       return {
         text: messageT5Note(trip.condition_ok !== false),
@@ -247,9 +269,69 @@ export async function acceptCondition(
   }
   if (!saved) return null;
 
+  return prompt(trip, 'fuel');
+}
+
+/**
+ * Ответ на вопрос о заправке — текстом («35» или «35, АЗС на Карницкого») или
+ * пропуском. Необязательный шаг: отметка о его прохождении ставится в журнал
+ * поездки независимо от того, была заправка или нет, иначе бот спрашивал бы
+ * повторно.
+ */
+export async function acceptFuel(
+  driverId: string,
+  text: string,
+  expectedTripId?: number,
+): Promise<BotReply | null> {
+  const trip = await activeTrip(driverId, expectedTripId);
+
+  if (!trip || (await returnStep(trip)) !== 'fuel') {
+    return null;
+  }
+
+  const trimmed = text.trim();
+  let fuelLiters: number | null = null;
+  let fuelPlace: string | null = null;
+
+  if (trimmed) {
+    // «35,5» — десятичная запятая, «35, АЗС» — литры и место: разделитель
+    // места — запятая, после которой не цифра.
+    const match = /^(\d+(?:[.,]\d+)?)(?:\s*л[а-яё.]*)?(?:\s*[,;]\s*([\s\S]+))?$/i.exec(trimmed);
+    const liters = match ? Number(match[1].replace(',', '.')) : NaN;
+    if (!Number.isFinite(liters) || liters <= 0 || liters > MAX_FUEL_LITERS) {
+      return { text: 'Не могу разобрать литры. Напишите число, например «35», или нажмите кнопку «Не заправлял».' };
+    }
+    fuelLiters = Math.round(liters * 10) / 10;
+    fuelPlace = match?.[2]?.trim().slice(0, 200) || null;
+  }
+
+  const { error } = await getDb()
+    .from('trips')
+    .update({ fuel_liters: fuelLiters, fuel_place: fuelPlace, updated_at: new Date().toISOString() })
+    .eq('id', trip.id)
+    .eq('driver_id', driverId)
+    .eq('status', 'in_trip');
+
+  if (error) {
+    console.error(`Поездка #${trip.id}: не удалось записать заправку`, error);
+    return { text: 'Не получилось записать. Попробуйте ещё раз.' };
+  }
+
+  const { error: eventError } = await getDb().from('trip_events').insert({
+    trip_id: trip.id,
+    kind: FUEL_EVENT,
+    payload: { fuel_liters: fuelLiters, fuel_place: fuelPlace },
+    actor_driver: driverId,
+  });
+
+  if (eventError) {
+    console.error(`Поездка #${trip.id}: отметка о заправке не записана`, eventError);
+    return { text: 'Не получилось записать. Попробуйте ещё раз.' };
+  }
+
   return {
-    text: messageT5Note(conditionOk),
-    buttons: conditionOk ? skipButton(trip.id) : undefined,
+    text: messageT5Note(trip.condition_ok !== false),
+    buttons: trip.condition_ok !== false ? skipButton(trip.id) : undefined,
   };
 }
 

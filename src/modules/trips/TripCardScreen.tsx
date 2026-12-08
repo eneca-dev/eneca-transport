@@ -623,6 +623,8 @@ export function TripCardScreen({ tripId }: TripCardScreenProps) {
                     odometerKm: trip.odometerEndKm,
                     conditionOk: trip.conditionOk,
                     note: trip.returnNote,
+                    fuelLiters: trip.fuelLiters,
+                    fuelPlace: trip.fuelPlace,
                   }
                 : undefined
             }

@@ -16,7 +16,9 @@ export async function POST(request: Request) {
     const identity = await verifyTeamsToken(token);
     return Response.json({ success: true, data: identity });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Токен не прошёл проверку';
-    return Response.json({ success: false, error: message }, { status: 401 });
+    // Причину отказа знает только журнал сервера: наружу она подсказывает,
+    // что поправить в поддельном токене.
+    console.error('Токен не прошёл проверку', error);
+    return Response.json({ success: false, error: 'Токен не прошёл проверку' }, { status: 401 });
   }
 }

@@ -49,7 +49,7 @@ export async function requireRole(token: string, ...roles: AppRole[]): Promise<E
   const employee = await requireEmployee(token);
 
   if (!roles.some((role) => employee.roles.includes(role))) {
-    throw new AccessError('Этот раздел доступен только сотрудникам АХО.');
+    throw new AccessError('Нет доступа к этому разделу.');
   }
   return employee;
 }

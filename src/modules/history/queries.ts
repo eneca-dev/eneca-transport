@@ -16,6 +16,8 @@ export interface HistoryFilters {
   until: string;
   carId?: string;
   employeeId?: string;
+  /** Водитель поездки — отдельное измерение от автора/участника. */
+  driverId?: string;
   /**
    * Отдел автора заявки, как он записан в Entra ID. Строкой, а не кодом:
    * справочника отделов у нас нет, в `employees.department` лежит название.
@@ -33,8 +35,12 @@ export interface HistoryRow {
   driverName: string | null;
   carLabel: string | null;
   distanceKm: number | null;
+  odometerStartKm: number | null;
+  odometerEndKm: number | null;
   returnNote: string | null;
   conditionOk: boolean | null;
+  fuelLiters: number | null;
+  fuelPlace: string | null;
 }
 
 export interface HistoryResult {
@@ -51,15 +57,21 @@ interface Row {
   route: string;
   author_id: string;
   distance_km: number | null;
+  odometer_start_km: number | null;
+  odometer_end_km: number | null;
   return_note: string | null;
   condition_ok: boolean | null;
+  fuel_liters: number | null;
+  fuel_place: string | null;
   cars: { plate: string; model: string } | null;
   drivers: { full_name: string } | null;
   employees: { display_name: string; department: string | null } | null;
 }
 
 const SELECT =
-  'id, status, starts_at, ends_at, route, author_id, distance_km, return_note, condition_ok, ' +
+  'id, status, starts_at, ends_at, route, author_id, distance_km, ' +
+  'odometer_start_km, odometer_end_km, return_note, condition_ok, ' +
+  'fuel_liters, fuel_place, ' +
   'cars(plate, model), drivers(full_name), ' +
   'employees!trips_author_id_fkey(display_name, department)';
 
@@ -88,6 +100,10 @@ export async function listHistory(filters: HistoryFilters): Promise<HistoryResul
 
   if (filters.carId) {
     request = request.eq('car_id', filters.carId);
+  }
+
+  if (filters.driverId) {
+    request = request.eq('driver_id', filters.driverId);
   }
 
   // Отдел живёт у автора, поэтому условие ставится на связанную таблицу.
@@ -135,8 +151,12 @@ export async function listHistory(filters: HistoryFilters): Promise<HistoryResul
       driverName: row.drivers?.full_name ?? null,
       carLabel: row.cars ? `${row.cars.model} ${row.cars.plate}` : null,
       distanceKm: row.distance_km,
+      odometerStartKm: row.odometer_start_km,
+      odometerEndKm: row.odometer_end_km,
       returnNote: row.return_note,
       conditionOk: row.condition_ok,
+      fuelLiters: row.fuel_liters,
+      fuelPlace: row.fuel_place,
     })),
     totalKm: rows.reduce((sum, row) => sum + (row.distance_km ?? 0), 0),
   };
@@ -151,6 +171,7 @@ export interface FilterOption {
 export async function listHistoryFilters(): Promise<{
   cars: FilterOption[];
   employees: FilterOption[];
+  drivers: FilterOption[];
   departments: string[];
 }> {
   const db = getDb();
@@ -191,12 +212,35 @@ export async function listHistoryFilters(): Promise<{
     }
   }
 
+  // Водители только те, кто действительно был в поездке — та же логика, что
+  // у сотрудников: весь справочник водителей в списке не нужен.
+  const driverTrips = await db
+    .from('trips')
+    .select('driver_id, drivers(full_name)')
+    .in('status', ['closed', 'cancelled'])
+    .not('driver_id', 'is', null)
+    .returns<{ driver_id: string; drivers: { full_name: string } | null }[]>();
+
+  if (driverTrips.error) {
+    throw new Error(`Не удалось прочитать водителей: ${driverTrips.error.message}`);
+  }
+
+  const uniqueDrivers = new Map<string, string>();
+  for (const row of driverTrips.data ?? []) {
+    if (row.drivers) {
+      uniqueDrivers.set(row.driver_id, row.drivers.full_name);
+    }
+  }
+
   return {
     cars: (cars.data ?? []).map((car) => ({
       id: car.id,
       label: `${car.model} ${car.plate}`,
     })),
     employees: [...unique.entries()]
+      .map(([id, label]) => ({ id, label }))
+      .sort((a, b) => a.label.localeCompare(b.label, 'ru')),
+    drivers: [...uniqueDrivers.entries()]
       .map(([id, label]) => ({ id, label }))
       .sort((a, b) => a.label.localeCompare(b.label, 'ru')),
     departments: [...departments].sort((a, b) => a.localeCompare(b, 'ru')),

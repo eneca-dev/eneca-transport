@@ -261,7 +261,9 @@ export async function assignDriver(
     return { ok: false, reason: 'Водитель не найден.' };
   }
 
-  const { error } = await db
+  // Прежний водитель и невыданные ключи — в условии записи: иначе Т4 ушёл бы
+  // не тому, а Т1 — по машине, которая уже уехала.
+  const assignment = db
     .from('trips')
     .update({
       needs_driver: true,
@@ -272,7 +274,17 @@ export async function assignDriver(
       updated_at: now,
     })
     .eq('id', tripId)
+    .is('keys_issued_at', null)
     .in('status', ['booked', 'docs_ready']);
+
+  if (trip.driver_id === null) assignment.is('driver_id', null);
+  else assignment.eq('driver_id', trip.driver_id);
+
+  const { data: updated, error } = await assignment.select('id').maybeSingle<{ id: number }>();
+
+  if (!error && !updated) {
+    return { ok: false, reason: 'Заявка изменилась. Откройте её заново.' };
+  }
 
   if (error) {
     // 23P01 — водитель занят другой поездкой на это же время.
@@ -424,15 +436,25 @@ export async function confirmForDriver(
   const db = getDb();
   const now = new Date().toISOString();
 
-  const { error } = await db
+  // Условия повторяют проверку выше: водителя могли заменить, а ключи —
+  // выдать между чтением и записью.
+  const { data: updated, error } = await db
     .from('trips')
     .update({ driver_confirmation: 'confirmed', updated_at: now })
     .eq('id', tripId)
-    .in('status', ['booked', 'docs_ready']);
+    .eq('driver_id', trip.driver_id)
+    .neq('driver_confirmation', 'confirmed')
+    .is('keys_issued_at', null)
+    .in('status', ['booked', 'docs_ready'])
+    .select('id')
+    .maybeSingle<{ id: number }>();
 
   if (error) {
     console.error(`Поездка #${tripId}: не удалось подтвердить за водителя`, error);
     return { ok: false, reason: 'Не получилось сохранить. Попробуйте ещё раз.' };
+  }
+  if (!updated) {
+    return { ok: false, reason: 'Заявка изменилась. Откройте её заново.' };
   }
 
   await db.from('trip_events').insert({
@@ -446,7 +468,7 @@ export async function confirmForDriver(
   // телефону в боте не видна, а готовиться к выезду ему.
   await notifyDriverConfirmedByAho(tripId);
 
-  await retireTripCards(tripId, ['K14'], {
+  await retireTripCards(tripId, ['K14', 'K16'], {
     title: 'Поездка подтверждена за водителя',
     note: 'Подтверждение уже записано, водитель получил сообщение в Telegram.',
   });
@@ -637,11 +659,21 @@ export async function changeCar(
 
   const now = new Date().toISOString();
 
-  const { error } = await db
+  const change = db
     .from('trips')
     .update({ car_id: carId, docs_recheck_required: true, updated_at: now })
     .eq('id', tripId)
+    .is('keys_issued_at', null)
     .in('status', ['booked', 'docs_ready']);
+
+  if (trip.car_id === null) change.is('car_id', null);
+  else change.eq('car_id', trip.car_id);
+
+  const { data: updated, error } = await change.select('id').maybeSingle<{ id: number }>();
+
+  if (!error && !updated) {
+    return { ok: false, reason: 'Заявка изменилась. Откройте её заново.' };
+  }
 
   if (error) {
     const unavailable = unavailableResourceMessage(error);

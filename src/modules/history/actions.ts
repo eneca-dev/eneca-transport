@@ -9,7 +9,7 @@ import { listHistory, listHistoryFilters } from './queries';
 import type { ActionResult } from '@/lib/types';
 import type { FilterOption, HistoryResult } from './queries';
 
-/** История поездок (Э7). Только АХО. */
+/** История поездок (Э7). АХО и финотдел — финансам нужны выгрузки по машинам и водителям. */
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -19,6 +19,7 @@ const filtersSchema = z
     until: z.string().regex(DATE, 'Укажите конец периода'),
     carId: z.string().uuid().nullable(),
     employeeId: z.string().uuid().nullable(),
+    driverId: z.string().uuid().nullable(),
     department: z.string().trim().max(200).nullable(),
   })
   .refine((value) => value.until >= value.since, {
@@ -41,7 +42,7 @@ export async function loadHistory(
   input: HistoryFiltersInput,
 ): Promise<ActionResult<HistoryResult>> {
   try {
-    await requireRole(token, 'aho');
+    await requireRole(token, 'aho', 'finance');
 
     const parsed = filtersSchema.safeParse(input);
     if (!parsed.success) {
@@ -55,6 +56,7 @@ export async function loadHistory(
         until: parsed.data.until,
         carId: parsed.data.carId ?? undefined,
         employeeId: parsed.data.employeeId ?? undefined,
+        driverId: parsed.data.driverId ?? undefined,
         department: parsed.data.department || undefined,
       }),
     };
@@ -66,10 +68,15 @@ export async function loadHistory(
 export async function loadHistoryFilters(
   token: string,
 ): Promise<
-  ActionResult<{ cars: FilterOption[]; employees: FilterOption[]; departments: string[] }>
+  ActionResult<{
+    cars: FilterOption[];
+    employees: FilterOption[];
+    drivers: FilterOption[];
+    departments: string[];
+  }>
 > {
   try {
-    await requireRole(token, 'aho');
+    await requireRole(token, 'aho', 'finance');
     return { success: true, data: await listHistoryFilters() };
   } catch (error) {
     return failure(error, 'Не удалось загрузить фильтры.');

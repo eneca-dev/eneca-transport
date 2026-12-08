@@ -2,7 +2,6 @@ import 'server-only';
 
 import { DRIVER_CONFIRMATION_MINUTES, RETURN_REPEAT_HOURS } from '@/config/app';
 import { getDb } from '@/config/supabase';
-import { nextNotifyMoment } from '@/modules/notifications/quietHours';
 
 import { noDriverAskUntil } from './askWindow';
 import { isMinskWorkingTime } from './booking';
@@ -54,16 +53,9 @@ interface DueTripRow {
   ends_at: string;
 }
 
-/**
- * Пора ли повторить просьбу о возврате.
- *
- * Два часа отсчитываются от момента, когда ушла первая просьба, а не от
- * планового возврата. Возврат в 19:00 спрашивается в 9:00 следующего дня, и
- * без этого повтор «через два часа» пришёл бы в ту же минуту, что и первая.
- */
+/** Пора ли повторить просьбу о возврате: первая уходит в плановое время. */
 function isRepeatDue(endsAt: string, now: number): boolean {
-  const first = nextNotifyMoment(new Date(endsAt)).getTime();
-  return now - first >= RETURN_REPEAT_HOURS * 3_600_000;
+  return now - new Date(endsAt).getTime() >= RETURN_REPEAT_HOURS * 3_600_000;
 }
 
 /**
@@ -205,16 +197,11 @@ async function askAuthorsWithoutDriver(): Promise<number> {
  * ключом — один раз. Так в требованиях: «ключи не сданы — через 2 часа
  * повтор», а утром К15 уже и автору, и АХО.
  *
- * Вне рабочего времени не спрашиваем: вопрос про одометр ночью или в субботу
- * человек всё равно отложит. Срок не отменяется, он ждёт рабочего дня.
+ * Рабочее время не проверяется: решение 08.12 — просьба о возврате приходит
+ * в плановое время в любой день и час.
  */
 async function askAuthorsToReturn(): Promise<number> {
   const now = Date.now();
-
-  if (!isMinskWorkingTime(new Date(now))) {
-    return 0;
-  }
-
   const db = getDb();
 
   const { data, error } = await db
@@ -251,17 +238,11 @@ async function askAuthorsToReturn(): Promise<number> {
  * Плановое время возврата у поездки С водителем: начинаем разговор в Telegram.
  *
  * Отдельно от поездок без водителя, потому что получатель другой и канал
- * другой. Условие одно: показания одометра ещё нет.
- *
- * Рабочее время то же: ночью и в выходные водителю в Telegram не пишем.
+ * другой. Условие одно: показания одометра ещё нет. Рабочее время, как и у
+ * К8, не проверяется.
  */
 async function askDriversToReturn(): Promise<number> {
   const now = Date.now();
-
-  if (!isMinskWorkingTime(new Date(now))) {
-    return 0;
-  }
-
   const db = getDb();
 
   const { data, error } = await db

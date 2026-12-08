@@ -121,6 +121,15 @@ export function messageT5Condition(odometerKm: number, distanceKm: number): stri
   ].join('\n');
 }
 
+/** Т5: заправка во время поездки — как в бумажном журнале выездов. */
+export function messageT5Fuel(): string {
+  return [
+    'Заправляли машину в этой поездке?',
+    'Если да — напишите литры, можно через запятую с местом заправки ' +
+      '(например «35» или «35, АЗС на Карницкого»). Если нет — нажмите кнопку.',
+  ].join('\n');
+}
+
 export function messageT5Note(conditionOk: boolean): string {
   return conditionOk
     ? [

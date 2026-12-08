@@ -18,6 +18,8 @@ interface ReturnFormProps {
     odometerKm: number | null;
     conditionOk: boolean | null;
     note: string | null;
+    fuelLiters: number | null;
+    fuelPlace: string | null;
   };
   pending: boolean;
   onSubmit: (input: ReturnFormInput) => void;
@@ -45,6 +47,10 @@ export function ReturnForm({
   );
   const [conditionOk, setConditionOk] = useState(current?.conditionOk ?? true);
   const [note, setNote] = useState(current?.note ?? '');
+  const [fuelLiters, setFuelLiters] = useState(
+    current?.fuelLiters != null ? String(current.fuelLiters) : '',
+  );
+  const [fuelPlace, setFuelPlace] = useState(current?.fuelPlace ?? '');
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -53,6 +59,8 @@ export function ReturnForm({
       odometerKm: odometer === '' ? Number.NaN : Number(odometer),
       conditionOk,
       note,
+      fuelLiters: fuelLiters === '' ? null : Number(fuelLiters.replace(',', '.')),
+      fuelPlace,
     });
   }
 
@@ -126,6 +134,28 @@ export function ReturnForm({
           </label>
         </div>
       </fieldset>
+
+      <div className="mt-4 flex gap-3">
+        <label className="flex-1">
+          <span className={label}>Заправка, литры</span>
+          <input
+            className={FIELD}
+            value={fuelLiters}
+            onChange={(event) => setFuelLiters(event.target.value.replace(/[^\d.,]/g, ''))}
+            inputMode="decimal"
+            placeholder="необязательно"
+          />
+        </label>
+        <label className="flex-1">
+          <span className={label}>Место заправки</span>
+          <input
+            className={FIELD}
+            value={fuelPlace}
+            onChange={(event) => setFuelPlace(event.target.value)}
+            placeholder="необязательно"
+          />
+        </label>
+      </div>
 
       <label className="mt-4 block">
         <span className={label}>

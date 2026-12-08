@@ -382,6 +382,19 @@ export function cardK8(
       },
       {
         type: 'Input.Text',
+        id: 'fuelLiters',
+        label: 'Заправка, литры',
+        placeholder: 'необязательно',
+        style: 'tel',
+      },
+      {
+        type: 'Input.Text',
+        id: 'fuelPlace',
+        label: 'Место заправки',
+        placeholder: 'необязательно',
+      },
+      {
+        type: 'Input.Text',
         id: 'note',
         label: 'Примечание',
         placeholder: 'мусор, забытые вещи, повреждения — необязательно',
@@ -1106,6 +1119,26 @@ export function cardDriverLateConfirm(trip: TripCardData, driverName: string): u
 }
 
 /** К2: участнику, его добавили в поездку. */
+/**
+ * К17: АХО и рецепции — новая заявка создана.
+ *
+ * Сверх шестнадцати карточек из спецификации: без неё АХО и рецепция узнавали
+ * о поездке только открыв вкладку, а по просьбе от 07.12 нужно уведомление
+ * сразу при создании.
+ */
+export function cardK17(trip: TripCardData): unknown {
+  return buildCard({
+    title: `Новая заявка: ${label(trip)}`,
+    subtitle: subline(trip),
+    facts: [
+      { title: 'Автор', value: trip.authorName },
+      { title: 'Машина', value: trip.carLabel ?? 'не выбрана' },
+      { title: 'Водитель', value: trip.driverLabel ?? 'без водителя' },
+    ],
+    actions: [{ kind: 'open', title: 'Открыть', tripId: trip.id }],
+  });
+}
+
 export function cardK2(trip: TripCardData): unknown {
   const people = [trip.authorName, ...trip.participantNames].join(', ');
 

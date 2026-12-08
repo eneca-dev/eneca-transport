@@ -8,6 +8,7 @@ import { decideRemark } from '@/modules/cars/remarks';
 import { notifyFinanceNewRequest } from '@/modules/documents/notify';
 import { assignDriver, cancelTrip, changeCar, confirmForDriver } from './changeService';
 import { notifyTripChanged } from './notifyChange';
+import { notifyDriverUnassigned } from './notifyDriver';
 import { tripLabelFrom } from './tripLabel';
 import { submitReturn } from './returnService';
 import { setDocsReady } from '@/modules/documents/service';
@@ -66,6 +67,20 @@ async function dropDriver(trip: TripRow, employeeId: string): Promise<CardAction
 
   const db = getDb();
 
+  const { data: current } = await db
+    .from('trips')
+    .select('driver_id, driver_confirmation')
+    .eq('id', trip.id)
+    .maybeSingle<{ driver_id: string | null; driver_confirmation: string }>();
+
+  // К16 могла устареть: водитель подтвердил поездку уже после неё.
+  if (current?.driver_confirmation === 'confirmed') {
+    return {
+      message: 'Водитель уже подтвердил поездку — снимать его не нужно. Если всё же хотите ехать сами, откройте заявку.',
+      done: true,
+    };
+  }
+
   const { data: updated, error } = await db
     .from('trips')
     .update({
@@ -80,6 +95,7 @@ async function dropDriver(trip: TripRow, employeeId: string): Promise<CardAction
     .eq('id', trip.id)
     .eq('docs_revision', trip.docs_revision)
     .eq('needs_driver', true)
+    .neq('driver_confirmation', 'confirmed')
     .is('keys_issued_at', null)
     .in('status', ['booked', 'docs_ready'])
     .select('id')
@@ -97,6 +113,11 @@ async function dropDriver(trip: TripRow, employeeId: string): Promise<CardAction
     payload: { by: 'author_choice' },
     actor_employee: employeeId,
   });
+
+  // Снятый водитель должен узнать, что ехать не нужно, — как при снятии АХО.
+  if (current?.driver_id) {
+    await notifyDriverUnassigned(trip.id, current.driver_id);
+  }
 
   // Состав поездки изменился: участники, рецепция и финотдел узнают об этом из
   // К12, а финотдел ещё и получает заявку на повторную проверку.
@@ -131,10 +152,12 @@ async function submitReturnFromCard(
   isAho: boolean,
   value: unknown,
 ): Promise<CardActionResult> {
-  const { odometer, condition, note } = value as {
+  const { odometer, condition, note, fuelLiters, fuelPlace } = value as {
     odometer?: unknown;
     condition?: unknown;
     note?: unknown;
+    fuelLiters?: unknown;
+    fuelPlace?: unknown;
   };
 
   // Лишнее убираем сами: человек пишет «85 136» или «85136 км». Вычищать надо
@@ -156,6 +179,18 @@ async function submitReturnFromCard(
     return { message: 'Укажите состояние машины.', done: false };
   }
 
+  // Заправка необязательна: пустое поле — значит заправки не было.
+  // «35», «35,5», «35 л» — как в Telegram; остальное проверит submitReturn.
+  const fuelText = typeof fuelLiters === 'string' ? fuelLiters.trim() : '';
+  let fuelLitersValue: number | null = null;
+  if (fuelText !== '') {
+    const match = /^(\d+(?:[.,]\d+)?)\s*(?:л[а-яё.]*)?$/i.exec(fuelText);
+    if (!match) {
+      return { message: 'Литры укажите числом, например 35,5, и отправьте снова.', done: false };
+    }
+    fuelLitersValue = Number(match[1].replace(',', '.'));
+  }
+
   const outcome = await submitReturn(
     tripId,
     { employeeId, isAho },
@@ -163,6 +198,8 @@ async function submitReturnFromCard(
       odometerKm,
       conditionOk: condition !== 'remark',
       note: typeof note === 'string' ? note : '',
+      fuelLiters: fuelLitersValue,
+      fuelPlace: typeof fuelPlace === 'string' ? fuelPlace : '',
     },
   );
 

@@ -8,7 +8,7 @@ import {
   editTelegramMessage,
   sendTelegramMessage,
 } from '@/lib/bots/telegram';
-import { acceptCondition, acceptNote, askReturnStep } from './driverReturn';
+import { acceptCondition, acceptFuel, acceptNote, askReturnStep } from './driverReturn';
 import {
   messageDriverConfirmedByAho,
   messageT1,
@@ -22,6 +22,7 @@ import {
   isCalendarCallback,
 } from '@/modules/drivers/calendar';
 import { deliverOnce } from '@/modules/notifications/outbox';
+import { retireTripCards } from '@/modules/notifications/retire';
 
 import { sendFailureReason } from './notify';
 import { tripLabelFrom } from './tripLabel';
@@ -360,7 +361,8 @@ async function handleReturnCallback(callback: DriverCallback, action: string, tr
   const reply =
     action === 'start' ? await askReturnStep(driver.id, tripId)
       : action === 'skip' ? await acceptNote(driver.id, '', tripId)
-        : await acceptCondition(driver.id, action === 'ok', tripId);
+        : action === 'fuel_skip' ? await acceptFuel(driver.id, '', tripId)
+          : await acceptCondition(driver.id, action === 'ok', tripId);
 
   if (!reply) {
     await answerCallback(callback.callbackId, 'Кнопка устарела. Откройте «Мои поездки».');
@@ -487,6 +489,14 @@ async function recordDriverAnswer(
     await notifyAhoDriverLateConfirm(trip, driver.full_name);
   }
 
+  // Вопрос автору «поедете без водителя?» снят: водитель едет.
+  if (confirmed) {
+    await retireTripCards(tripId, ['K16'], {
+      title: 'Водитель подтвердил поездку',
+      note: `Поездку ведёт ${driver.full_name}. Решать ничего не нужно.`,
+    });
+  }
+
   return {
     ok: true,
     driverId: driver.id,
@@ -586,7 +596,7 @@ export async function handleDriverCallback(callback: DriverCallback): Promise<vo
   }
 
   // Кнопки диалога возврата: состояние машины, пропуск примечания, начало.
-  const returned = /^return:(start|ok|remark|skip):(\d+)$/.exec(callback.data);
+  const returned = /^return:(start|ok|remark|skip|fuel_skip):(\d+)$/.exec(callback.data);
   if (returned && Number.isSafeInteger(Number(returned[2]))) {
     await handleReturnCallback(callback, returned[1], Number(returned[2]));
     return;

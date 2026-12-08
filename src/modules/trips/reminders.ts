@@ -11,9 +11,7 @@ import { listEmployeesByRole } from '@/modules/employees/queries';
 import { deliverOnce } from '@/modules/notifications/outbox';
 import { notifyReceptionDay } from '@/modules/reception/notify';
 
-import { nextWorkingStart } from './askWindow';
 import {
-  isMinskWeekend,
   isMinskWorkingTime,
   minskDayBounds,
   minskHour,
@@ -71,30 +69,23 @@ function toCardData(trip: TripRow): TripCardData {
 }
 
 /**
- * К5 автору и Т3 водителю — накануне выезда, в 17:00 рабочего дня.
+ * К5 автору и Т3 водителю — накануне выезда, в 17:00 каждого дня, включая
+ * выходные (решение 08.12: напоминания без привязки к рабочему времени).
  *
- * Час ровно, а не «уже 17:00 или позже», как было: планировщик ходит
- * круглосуточно, и у заявки, заведённой в 23:00 на завтра, напоминание
- * уходило в 23:00. Водителю вдобавок дважды подряд — Т1 о назначении и Т3
- * «завтра выезд» с разницей в минуту.
- *
- * Поэтому и выезды берём не «завтрашними сутками», а до конца следующего
- * рабочего дня: в пятницу в 17:00 это суббота, воскресенье и понедельник
- * целиком, иначе напоминание о поездке в понедельник пришлось бы на вечер
- * воскресенья.
- *
- * Цена решения названа прямо: заявка, заведённая после 17:00 или в выходные,
- * напоминания накануне не получает. Оно ей и не нужно — карточка о создании
- * с теми же выездом и машиной пришла несколько минут назад.
+ * Час ровно, а не «уже 17:00 или позже»: планировщик ходит круглосуточно, и у
+ * заявки, заведённой в 23:00 на завтра, напоминание ушло бы в 23:00 —
+ * водителю вдобавок через минуту после Т1. Заявка, заведённая после 17:00,
+ * напоминания накануне не получает: карточка о создании только что пришла.
  */
 async function remindDayBefore(now: Date): Promise<number> {
-  if (isMinskWeekend(now) || minskHour(now) !== REMINDER_EVE_HOUR) {
+  if (minskHour(now) !== REMINDER_EVE_HOUR) {
     return 0;
   }
 
   const db = getDb();
-  const tomorrow = minskDayBounds(new Date(now.getTime() + 24 * 60 * 60 * 1000)).from;
-  const until = minskDayBounds(nextWorkingStart(now)).to;
+  const { from: tomorrow, to: until } = minskDayBounds(
+    new Date(now.getTime() + 24 * 60 * 60 * 1000),
+  );
 
   const { data, error } = await db
     .from('trips')

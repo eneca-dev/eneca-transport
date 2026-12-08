@@ -50,6 +50,8 @@ export interface TripCard extends TripListItem {
   odometerStartKm: number | null;
   conditionOk: boolean | null;
   returnNote: string | null;
+  fuelLiters: number | null;
+  fuelPlace: string | null;
   cancelledAt: string | null;
   events: TripEvent[];
 }
@@ -87,6 +89,8 @@ interface TripRow {
   odometer_end_km: number | null;
   condition_ok: boolean | null;
   return_note: string | null;
+  fuel_liters: number | null;
+  fuel_place: string | null;
   cancelled_at: string | null;
   cars: { plate: string; model: string } | null;
   drivers: { full_name: string } | null;
@@ -99,7 +103,7 @@ const TRIP_SELECT =
   'id, status, author_id, car_id, starts_at, ends_at, route, contract, purpose, needs_driver, ' +
   'driver_confirmation, distance_km, docs_ready_at, docs_recheck_required, ' +
   'keys_issued_at, keys_returned_at, odometer_start_km, odometer_end_km, ' +
-  'condition_ok, return_note, cancelled_at, ' +
+  'condition_ok, return_note, fuel_liters, fuel_place, cancelled_at, ' +
   'cars(plate, model), drivers(full_name), employees!trips_author_id_fkey(display_name)';
 
 function toListItem(row: TripRow, viewerId: string): TripListItem {
@@ -255,6 +259,8 @@ export async function getTripCard(tripId: number, viewerId: string): Promise<Tri
     odometerStartKm: trip.odometer_start_km,
     conditionOk: trip.condition_ok,
     returnNote: trip.return_note,
+    fuelLiters: trip.fuel_liters,
+    fuelPlace: trip.fuel_place,
     cancelledAt: trip.cancelled_at,
     events: (events ?? []).map((row) => ({
       id: row.id,

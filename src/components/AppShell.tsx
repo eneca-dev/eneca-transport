@@ -51,7 +51,7 @@ const NAV: NavItem[] = [
   },
   { href: '/cars', label: 'Машины', icon: Car, roles: ['aho'], count: 'cars' },
   { href: '/drivers', label: 'Водители', icon: UserRound, roles: ['aho'] },
-  { href: '/history', label: 'История', icon: History, roles: ['aho'] },
+  { href: '/history', label: 'История', icon: History, roles: ['aho', 'finance'] },
   { href: '/roles', label: 'Роли', icon: ShieldCheck, roles: ['aho'] },
   // Видна всем и стоит последней: нужна редко, но человек, которого никто не
   // учил, должен найти её сам. Из-за неё полоска разделов есть и у сотрудника

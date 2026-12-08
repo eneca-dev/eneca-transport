@@ -1,20 +1,23 @@
 import 'server-only';
 
-import { cardK1, cardK2 } from '@/lib/bots/cards';
+import { cardK1, cardK2, cardK17 } from '@/lib/bots/cards';
 import { NotInstalledError, sendCard } from '@/lib/bots/teamsSender';
 import { getDb } from '@/config/supabase';
 import { deliverOnce } from '@/modules/notifications/outbox';
+import { listEmployeesByRole } from '@/modules/employees/queries';
 
 import type { TripCardData } from '@/lib/bots/cards';
 
 /**
- * Уведомления о созданной брони: К1 автору, К2 участникам.
+ * Уведомления о созданной брони: К1 автору, К2 участникам, К17 АХО и рецепции.
  *
  * Отправка идёт сразу, а не через планировщик: событие уже произошло, ждать
  * нечего. Журнал отправок и защиту от повтора держит `outbox`.
  *
  * Ни одна ошибка отправки не роняет создание поездки: бронь уже в базе, и
  * отменять её из-за недоставленного сообщения неправильно.
+ *
+ * Финотделу дубль не нужен: он уже получает К3 (`documents/notify`).
  */
 
 interface Recipient {
@@ -136,6 +139,34 @@ export async function notifyTripBooked(tripId: number): Promise<void> {
           dedupeKey: `K2:trip:${trip.id}:employee:${person.employeeId}`,
         },
         () => sendCard(person.employeeId, person.entraOid, card),
+      ),
+    );
+  }
+
+  // К17: АХО и рецепция узнают о заявке сразу, не заходя во вкладку. Роли
+  // пересекаются редко, но карточку присылаем по одной — Map гасит дубль.
+  // Автору К17 не нужна: он уже получил К1 о своей же заявке.
+  const k17Card = cardK17(data);
+  const staffRecipients = new Map<string, { id: string; entraOid: string }>();
+  for (const role of ['aho', 'reception'] as const) {
+    for (const person of await listEmployeesByRole(role)) {
+      if (person.id !== trip.author_id) {
+        staffRecipients.set(person.id, person);
+      }
+    }
+  }
+
+  for (const person of staffRecipients.values()) {
+    tasks.push(
+      deliverOnce(
+        {
+          template: 'K17',
+          channel: 'teams',
+          tripId: trip.id,
+          recipient: { employeeId: person.id },
+          dedupeKey: `K17:trip:${trip.id}:employee:${person.id}`,
+        },
+        () => sendCard(person.id, person.entraOid, k17Card),
       ),
     );
   }
