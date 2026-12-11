@@ -32,6 +32,10 @@ export interface HistoryRow {
   endsAt: string;
   route: string;
   authorName: string;
+  /** Автор ехал сам. Нет — оформил поездку для других. */
+  authorTravels: boolean;
+  /** Кто ехал: автор, если ехал сам, и участники. */
+  travelerNames: string[];
   driverId: string | null;
   driverName: string | null;
   carId: string | null;
@@ -58,6 +62,7 @@ interface Row {
   ends_at: string;
   route: string;
   author_id: string;
+  author_travels: boolean;
   car_id: string | null;
   driver_id: string | null;
   distance_km: number | null;
@@ -73,7 +78,7 @@ interface Row {
 }
 
 const SELECT =
-  'id, status, starts_at, ends_at, route, author_id, car_id, driver_id, distance_km, ' +
+  'id, status, starts_at, ends_at, route, author_id, author_travels, car_id, driver_id, distance_km, ' +
   'odometer_start_km, odometer_end_km, return_note, condition_ok, ' +
   'fuel_liters, fuel_place, ' +
   'cars(plate, model), drivers(full_name), ' +
@@ -138,11 +143,16 @@ export async function listHistory(filters: HistoryFilters): Promise<HistoryResul
       throw new Error(`Не удалось прочитать участие: ${participantError.message}`);
     }
 
+    // Автор, который оформил поездку для других, в ней не ехал.
     const participantTrips = new Set((asParticipant ?? []).map((row) => row.trip_id));
     rows = rows.filter(
-      (row) => row.author_id === filters.employeeId || participantTrips.has(row.id),
+      (row) =>
+        (row.author_id === filters.employeeId && row.author_travels) ||
+        participantTrips.has(row.id),
     );
   }
+
+  const participants = await loadParticipantNames(rows.map((row) => row.id));
 
   return {
     rows: rows.map((row) => ({
@@ -152,6 +162,11 @@ export async function listHistory(filters: HistoryFilters): Promise<HistoryResul
       endsAt: row.ends_at,
       route: row.route,
       authorName: row.employees?.display_name ?? '—',
+      authorTravels: row.author_travels,
+      travelerNames: [
+        ...(row.author_travels ? [row.employees?.display_name ?? '—'] : []),
+        ...(participants.get(row.id) ?? []),
+      ],
       driverId: row.driver_id,
       driverName: row.drivers?.full_name ?? null,
       carId: row.car_id,
@@ -166,6 +181,97 @@ export async function listHistory(filters: HistoryFilters): Promise<HistoryResul
     })),
     totalKm: rows.reduce((sum, row) => sum + (row.distance_km ?? 0), 0),
   };
+}
+
+/** Пробег без поездки: в ремонт и обратно и прочие поездки по делам машины. */
+export interface MileageRow {
+  at: string;
+  carId: string;
+  carLabel: string;
+  fromKm: number | null;
+  toKm: number;
+  note: string | null;
+  /** Внесено при снятии с ремонта — «в ремонт и обратно». */
+  afterRepair: boolean;
+  enteredBy: string;
+}
+
+interface MileageDbRow {
+  created_at: string;
+  car_id: string;
+  value_km: number;
+  previous_value_km: number | null;
+  reason: string | null;
+  cars: { plate: string; model: string } | null;
+  employees: { display_name: string } | null;
+  car_repairs: { note: string | null } | null;
+}
+
+/**
+ * Пробег без поездки, внесённый показанием одометра, за период (решение 10.12). В журнале машины он
+ * идёт отдельной строкой: иначе пробег машины за месяц не сходится с
+ * одометром, а километры как будто никто не проезжал.
+ */
+export async function listRepairMileage(filters: {
+  since: string;
+  until: string;
+  carId?: string;
+}): Promise<MileageRow[]> {
+  const from = minskDayBounds(new Date(`${filters.since}T12:00:00+03:00`)).from;
+  const to = minskDayBounds(new Date(`${filters.until}T12:00:00+03:00`)).to;
+
+  let request = getDb()
+    .from('odometer_readings')
+    .select(
+      'created_at, car_id, value_km, previous_value_km, reason, cars(plate, model), ' +
+        'employees!odometer_readings_entered_by_employee_fkey(display_name), car_repairs(note)',
+    )
+    .eq('kind', 'repair')
+    .gte('created_at', from.toISOString())
+    .lt('created_at', to.toISOString())
+    .order('created_at');
+
+  if (filters.carId) {
+    request = request.eq('car_id', filters.carId);
+  }
+
+  const { data, error } = await request.returns<MileageDbRow[]>();
+
+  if (error) {
+    throw new Error(`Не удалось прочитать пробег без поездок: ${error.message}`);
+  }
+
+  return (data ?? []).map((row) => ({
+    at: row.created_at,
+    carId: row.car_id,
+    carLabel: row.cars ? `${row.cars.model} ${row.cars.plate}` : '—',
+    fromKm: row.previous_value_km,
+    toKm: row.value_km,
+    note: row.reason ?? row.car_repairs?.note ?? null,
+    afterRepair: row.car_repairs !== null,
+    enteredBy: row.employees?.display_name ?? '—',
+  }));
+}
+
+/** Имена участников по поездкам — одним запросом на весь период. */
+async function loadParticipantNames(tripIds: number[]): Promise<Map<number, string[]>> {
+  const result = new Map<number, string[]>();
+  if (tripIds.length === 0) return result;
+
+  const { data, error } = await getDb()
+    .from('trip_participants')
+    .select('trip_id, employees(display_name)')
+    .in('trip_id', tripIds)
+    .returns<{ trip_id: number; employees: { display_name: string } | null }[]>();
+
+  if (error) {
+    throw new Error(`Не удалось прочитать участников: ${error.message}`);
+  }
+
+  for (const row of data ?? []) {
+    result.set(row.trip_id, [...(result.get(row.trip_id) ?? []), row.employees?.display_name ?? '—']);
+  }
+  return result;
 }
 
 export interface FilterOption {

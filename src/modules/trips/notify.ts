@@ -34,6 +34,8 @@ interface TripRow {
   contract: string;
   purpose: string;
   author_id: string;
+  needs_documents: boolean;
+  author_travels: boolean;
   cars: { plate: string; model: string } | null;
   drivers: { full_name: string } | null;
   employees: { entra_oid: string; display_name: string } | null;
@@ -65,7 +67,7 @@ export async function notifyTripBooked(tripId: number): Promise<void> {
   const { data: trip, error } = await db
     .from('trips')
     .select(
-      'id, starts_at, ends_at, route, contract, purpose, author_id, ' +
+      'id, starts_at, ends_at, route, contract, purpose, author_id, needs_documents, author_travels, ' +
         'cars(plate, model), drivers(full_name), ' +
         'employees!trips_author_id_fkey(entra_oid, display_name)',
     )
@@ -106,6 +108,8 @@ export async function notifyTripBooked(tripId: number): Promise<void> {
     driverLabel: trip.drivers?.full_name ?? null,
     authorName: trip.employees?.display_name ?? '—',
     participantNames: people.map((person) => person.displayName),
+    needsDocuments: trip.needs_documents,
+    authorTravels: trip.author_travels,
   };
 
   const tasks: Promise<void>[] = [];
@@ -143,9 +147,10 @@ export async function notifyTripBooked(tripId: number): Promise<void> {
     );
   }
 
-  // К17: АХО и рецепция узнают о заявке сразу, не заходя во вкладку. Роли
-  // пересекаются редко, но карточку присылаем по одной — Map гасит дубль.
-  // Автору К17 не нужна: он уже получил К1 о своей же заявке.
+  // К17: АХО и рецепция узнают о заявке сразу, не заходя во вкладку. У кого
+  // обе роли, получает одну карточку — Map гасит дубль. Автору К17 не нужна:
+  // он уже получил К1 о своей же заявке. Участнику из АХО или рецепции она
+  // приходит вместе с К2: это разные карточки — «вы едете» и «работа для вас».
   const k17Card = cardK17(data);
   const staffRecipients = new Map<string, { id: string; entraOid: string }>();
   for (const role of ['aho', 'reception'] as const) {

@@ -3,6 +3,7 @@
 import { Send } from 'lucide-react';
 
 import { BADGE, BADGE_DOT, BUTTON_SECONDARY } from '@/components/controls';
+import { DRIVER_TELEGRAM_ENABLED } from '@/config/app';
 import { formatDay, formatMoment } from '@/lib/datetime';
 
 import type { Driver, DriverUnavailability } from './queries';
@@ -56,18 +57,21 @@ export function DriverRow({
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold">{driver.fullName}</span>
             {driver.phone && <span className="text-sm text-fg-soft">{driver.phone}</span>}
-            {driver.telegramLinked ? (
-              <span className={`${BADGE} bg-ok text-ok-fg`}>
-                <span className={BADGE_DOT} aria-hidden />
-                Telegram: подключён
-              </span>
-            ) : (
-              <span className={`${BADGE} bg-bad text-bad-fg`}>
-                <span className={BADGE_DOT} aria-hidden />
-                Telegram: не подключён
-              </span>
-            )}
-            {driver.telegramLinked && telegramWho(driver) && (
+            {/* Водители Telegram не используют (решение 10.12): отметка
+                «не подключён» у каждого выглядела бы ошибкой. */}
+            {DRIVER_TELEGRAM_ENABLED &&
+              (driver.telegramLinked ? (
+                <span className={`${BADGE} bg-ok text-ok-fg`}>
+                  <span className={BADGE_DOT} aria-hidden />
+                  Telegram: подключён
+                </span>
+              ) : (
+                <span className={`${BADGE} bg-bad text-bad-fg`}>
+                  <span className={BADGE_DOT} aria-hidden />
+                  Telegram: не подключён
+                </span>
+              ))}
+            {DRIVER_TELEGRAM_ENABLED && driver.telegramLinked && telegramWho(driver) && (
               <span className="text-xs text-fg-soft">{telegramWho(driver)}</span>
             )}
           </div>
@@ -101,14 +105,16 @@ export function DriverRow({
         </div>
 
         <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={onIssueCode}
-            disabled={pending}
-            className={BUTTON_SECONDARY}
-          >
-            Выдать код
-          </button>
+          {DRIVER_TELEGRAM_ENABLED && (
+            <button
+              type="button"
+              onClick={onIssueCode}
+              disabled={pending}
+              className={BUTTON_SECONDARY}
+            >
+              Выдать код
+            </button>
+          )}
           <button type="button" onClick={onAddPeriod} disabled={pending} className={BUTTON_SECONDARY}>
             Отметить отсутствие
           </button>

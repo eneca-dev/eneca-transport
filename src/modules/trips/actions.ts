@@ -7,6 +7,7 @@ import { getDb } from '@/config/supabase';
 import { AccessError, requireEmployee, requireRole } from '@/lib/auth/currentEmployee';
 import { searchEmployees } from '@/modules/employees/queries';
 
+import { ASSIGNED_DRIVER_CONFIRMATION } from './assignment';
 import { fromMinskInput } from './booking';
 import { listCarOptions, listDriverOptions, unavailableResourceMessage } from './availability';
 import {
@@ -54,6 +55,11 @@ const tripSchema = z
     purpose: z.string().trim().min(3, 'Укажите цель поездки').max(200, 'Слишком длинная цель'),
     participantIds: z.array(z.string().uuid()).max(20, 'Слишком много участников'),
     needsDriver: z.boolean(),
+    needsDocuments: z.boolean({ error: 'Выберите, куда поездка: по Минску или в область' }),
+    // Заполняет создающий — только у роли АХО или рецепция оно может отличаться
+    // от его собственного id; у обычного сотрудника оно игнорируется серверной
+    // проверкой роли, даже если прислано.
+    authorId: z.string().uuid().nullable(),
     carId: z.string().uuid('Выберите машину'),
     driverId: z.string().uuid().nullable(),
   })
@@ -129,6 +135,23 @@ export async function searchParticipants(
   }
 }
 
+/**
+ * Поиск сотрудника, которому принадлежит заявка — для АХО и рецепции, когда
+ * они бронируют машину по чужой просьбе. Доступ проверяется и тут, не только
+ * скрытием поля в форме: запрос легко отправить и без него.
+ */
+export async function searchAuthorCandidates(
+  token: string,
+  query: string,
+): Promise<ActionResult<EmployeeOption[]>> {
+  try {
+    await requireRole(token, 'aho', 'reception');
+    return { success: true, data: await searchEmployees(query) };
+  } catch (error) {
+    return failure(error, 'Не удалось найти сотрудников.');
+  }
+}
+
 /** Что свободно на выбранные даты — шаг 2. */
 export async function loadTripOptions(
   token: string,
@@ -199,13 +222,39 @@ export async function createTrip(
       return { success: false, error: 'Эта поездка уже закончилась. Проверьте даты.' };
     }
 
+    // Автором заявки становится тот, кто её создал. Назначить другого может
+    // только АХО или рецепция — им это нужно, когда они бронируют машину по
+    // просьбе сотрудника; у кого нет этих ролей, присланный authorId не
+    // учитывается, даже если в запросе он есть.
+    const canAssignAuthor = employee.roles.includes('aho') || employee.roles.includes('reception');
+    const authorId = canAssignAuthor && data.authorId ? data.authorId : employee.id;
+
+    if (authorId !== employee.id) {
+      const { data: author, error: authorError } = await getDb()
+        .from('employees')
+        .select('id')
+        .eq('id', authorId)
+        .eq('is_active', true)
+        .maybeSingle();
+      if (authorError || !author) {
+        return { success: false, error: 'Выбранный автор не найден в справочнике.' };
+      }
+    }
+
+    // Автор участником не записывается: он и так в числе едущих.
+    const participantIds = [...new Set(data.participantIds)].filter((id) => id !== authorId);
+
     const db = getDb();
 
     const { data: created, error } = await db
       .from('trips')
       .insert({
         status: 'booked',
-        author_id: employee.id,
+        author_id: authorId,
+        needs_documents: data.needsDocuments,
+        // «Сам не еду» как отдельный выбор не нужен: раз автором можно
+        // назначить настоящего едущего (см. выше), автор теперь всегда едет.
+        author_travels: true,
         starts_at: startsAt.toISOString(),
         ends_at: endsAt.toISOString(),
         route: data.route,
@@ -214,7 +263,7 @@ export async function createTrip(
         needs_driver: data.needsDriver,
         car_id: data.carId,
         driver_id: data.needsDriver ? data.driverId : null,
-        driver_confirmation: data.needsDriver ? 'pending' : 'not_required',
+        driver_confirmation: data.needsDriver ? ASSIGNED_DRIVER_CONFIRMATION : 'not_required',
         driver_assigned_at: data.needsDriver ? new Date().toISOString() : null,
       })
       .select('id')
@@ -225,9 +274,6 @@ export async function createTrip(
     }
 
     const tripId = created[0].id;
-
-    // Автор участником не записывается: он и так автор поездки.
-    const participantIds = [...new Set(data.participantIds)].filter((id) => id !== employee.id);
 
     if (participantIds.length > 0) {
       const { error: participantsError } = await db
@@ -251,7 +297,11 @@ export async function createTrip(
       payload: {
         route: data.route,
         needs_driver: data.needsDriver,
+        needs_documents: data.needsDocuments,
         participants: participantIds.length,
+        // Когда заявку оформляет АХО или рецепция по чужой просьбе,
+        // actor_employee — кто создал, author_id — для кого.
+        booked_by_other: authorId !== employee.id,
       },
       actor_employee: employee.id,
     });
@@ -320,6 +370,7 @@ export async function submitTripReturn(
     const outcome = await submitReturn(tripId, {
       employeeId: employee.id,
       isAho: employee.roles.includes('aho'),
+      isReception: employee.roles.includes('reception'),
     }, input);
 
     if (!outcome.ok) {
@@ -617,11 +668,16 @@ const editSchema = z.object({
   contract: z.string().trim().min(1, 'Укажите договор').max(60, 'Слишком длинный номер договора'),
   purpose: z.string().trim().min(3, 'Укажите цель поездки').max(200, 'Слишком длинная цель'),
   participantIds: z.array(z.string().uuid()).max(20, 'Слишком много участников'),
+  needsDocuments: z.boolean(),
 });
 
 export type EditFormInput = z.infer<typeof editSchema>;
 
-/** «Изменить» в карточке поездки: маршрут, договор, цель, участники. */
+/**
+ * «Изменить» в карточке поездки: маршрут, договор, цель, участники, «Минск /
+ * область». Кому принадлежит заявка — выбирается только при создании, правка
+ * это не меняет.
+ */
 export async function editTripAction(
   token: string,
   tripId: number,

@@ -3,6 +3,7 @@
 import { useState } from 'react';
 
 import { BUTTON_GHOST, BUTTON_PRIMARY, FIELD } from '@/components/controls';
+import { DRIVER_TELEGRAM_ENABLED } from '@/config/app';
 
 import { toMinskDate } from './booking';
 
@@ -99,7 +100,13 @@ export function RescheduleForm({
       <ul className="mt-3 list-inside list-disc text-xs text-fg-soft">
         <li>Машина и водитель проверяются на новое время заново.</li>
         <li>Документы уйдут на повторную проверку в финотдел.</li>
-        {hasDriver && <li>Водителю придёт новый запрос подтверждения.</li>}
+        {hasDriver && (
+          <li>
+            {DRIVER_TELEGRAM_ENABLED
+              ? 'Водителю придёт новый запрос подтверждения.'
+              : 'Предупредите водителя о новом времени по телефону.'}
+          </li>
+        )}
         <li>Автор, участники, рецепция и финотдел получат уведомление.</li>
       </ul>
 

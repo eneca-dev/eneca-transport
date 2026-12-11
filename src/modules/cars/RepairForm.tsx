@@ -13,10 +13,12 @@ import { loadRepairImpact } from './actions';
 import type { FormEvent } from 'react';
 import type { AffectedTrip } from '@/modules/trips/affectedBookings';
 import type { RepairInput } from './actions';
-import type { Car } from './queries';
+import type { Car, CarRepair } from './queries';
 
 interface RepairFormProps {
-  car: Car;
+  car: Pick<Car, 'id' | 'model' | 'plate'>;
+  /** Есть — меняется срок этого ремонта, нет — открывается новый. */
+  repair?: CarRepair;
   pending: boolean;
   onSubmit: (input: RepairInput) => void;
   onCancel: () => void;
@@ -37,13 +39,16 @@ function today(): string {
  *
  * Свой ввод, а не window.prompt: Teams браузерные диалоги не показывает.
  */
-export function RepairForm({ car, pending, onSubmit, onCancel }: RepairFormProps) {
+export function RepairForm({ car, repair, pending, onSubmit, onCancel }: RepairFormProps) {
   const { getToken } = useTeamsAuth();
 
-  const [since, setSince] = useState(today());
-  const [known, setKnown] = useState(false);
-  const [until, setUntil] = useState(today());
-  const [note, setNote] = useState('');
+  const [since, setSince] = useState(repair?.since ?? today());
+  const [known, setKnown] = useState(repair ? repair.until !== null : false);
+  const [until, setUntil] = useState(repair?.until ?? today());
+  const [note, setNote] = useState(repair?.note ?? '');
+
+  // У начавшегося ремонта начало уже в прошлом — его не переписывают.
+  const started = repair !== undefined && repair.since <= today();
 
   const [affected, setAffected] = useState<AffectedTrip[] | null>(null);
   const [checking, startCheck] = useTransition();
@@ -74,7 +79,7 @@ export function RepairForm({ car, pending, onSubmit, onCancel }: RepairFormProps
   return (
     <form onSubmit={handleSubmit} className="rounded-lg border border-line bg-surface-soft p-4">
       <p className="mb-3 text-sm font-medium">
-        В ремонт: {car.model} {car.plate}
+        {repair ? 'Срок ремонта' : 'В ремонт'}: {car.model} {car.plate}
       </p>
 
       <div className="grid gap-3 sm:grid-cols-2">
@@ -84,8 +89,13 @@ export function RepairForm({ car, pending, onSubmit, onCancel }: RepairFormProps
             type="date"
             className={FIELD}
             value={since}
+            min={repair && !started ? today() : undefined}
+            disabled={started}
             onChange={(event) => setSince(event.target.value)}
           />
+          {started && (
+            <span className="mt-1 block text-xs text-fg-soft">Ремонт уже идёт — начало не меняется.</span>
+          )}
         </label>
 
         <fieldset>
@@ -114,7 +124,7 @@ export function RepairForm({ car, pending, onSubmit, onCancel }: RepairFormProps
                 type="date"
                 className={`${FIELD} w-auto`}
                 value={until}
-                min={since}
+                min={repair && since < today() ? today() : since}
                 disabled={!known}
                 onChange={(event) => {
                   setKnown(true);
@@ -126,19 +136,25 @@ export function RepairForm({ car, pending, onSubmit, onCancel }: RepairFormProps
         </fieldset>
       </div>
 
-      <label className="mt-3 block">
-        <span className={label}>Что с машиной</span>
-        <input
-          className={FIELD}
-          value={note}
-          onChange={(event) => setNote(event.target.value)}
-          placeholder="Замена сцепления"
-        />
-      </label>
+      {repair ? (
+        repair.note && <p className="mt-3 text-sm text-fg-soft">Причина: {repair.note}</p>
+      ) : (
+        <>
+          <label className="mt-3 block">
+            <span className={label}>Что с машиной</span>
+            <input
+              className={FIELD}
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              placeholder="Замена сцепления"
+            />
+          </label>
 
-      <p className="mt-2 text-xs text-fg-soft">
-        Причину видно в справочнике и в календаре. Можно оставить пустой.
-      </p>
+          <p className="mt-2 text-xs text-fg-soft">
+            Причину видно в справочнике и в календаре. Можно оставить пустой.
+          </p>
+        </>
+      )}
 
       {wrongOrder && (
         <p className="mt-3 text-sm text-bad-fg">Ремонт не может закончиться раньше, чем начался.</p>
@@ -181,7 +197,7 @@ export function RepairForm({ car, pending, onSubmit, onCancel }: RepairFormProps
 
       <div className="mt-4 flex gap-2">
         <button type="submit" disabled={pending || wrongOrder} className={BUTTON_PRIMARY}>
-          В ремонт
+          {repair ? 'Сохранить срок' : 'В ремонт'}
         </button>
         <button type="button" onClick={onCancel} disabled={pending} className={BUTTON_GHOST}>
           Отмена
@@ -189,8 +205,8 @@ export function RepairForm({ car, pending, onSubmit, onCancel }: RepairFormProps
       </div>
 
       <p className="mt-3 text-xs text-fg-soft">
-        Снять машину с ремонта можно в любой день, не дожидаясь срока, — кнопкой «Исправлено» в
-        строке машины. Пока машина в ремонте, выбрать её в заявке нельзя.
+        Снять машину с ремонта можно в любой день, не дожидаясь срока, — кнопкой «Из ремонта».
+        Пока машина в ремонте, выбрать её в заявке нельзя.
       </p>
     </form>
   );

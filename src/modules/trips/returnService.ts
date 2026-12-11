@@ -2,10 +2,13 @@ import 'server-only';
 
 import { z } from 'zod';
 
+import { DRIVER_TELEGRAM_ENABLED } from '@/config/app';
 import { getDb } from '@/config/supabase';
+import { formatMoment } from '@/lib/datetime';
 import { retireTripCards } from '@/modules/notifications/retire';
 
 import { lateReturnConflicts, lateReturnReason } from './bookingConflicts';
+import { alreadyEnteredReason, loadReturnAuthors } from './returnAuthor';
 import { notifyDriverTripClosed } from './notifyDriverReturn';
 import { notifyAhoOdometerTooLow, notifyAhoRemark, notifyTripClosed } from './notifyReturn';
 
@@ -71,7 +74,7 @@ export type ReturnActor = { employeeId: string } | { driverId: string };
  */
 export async function submitReturn(
   tripId: number,
-  actor: { employeeId: string; isAho: boolean },
+  actor: { employeeId: string; isAho: boolean; isReception: boolean },
   input: ReturnInput,
 ): Promise<ReturnOutcome> {
   const db = getDb();
@@ -85,11 +88,28 @@ export async function submitReturn(
   if (error || !trip) {
     return { ok: false, reason: 'Поездка не найдена или недоступна.' };
   }
-  if (!actor.isAho && trip.author_id !== actor.employeeId) {
-    return { ok: false, reason: 'Поездка не найдена или недоступна.' };
-  }
-  if (!actor.isAho && trip.needs_driver) {
-    return { ok: false, reason: 'Поездку с водителем возвращает водитель через Telegram.' };
+
+  /**
+   * Кто вносит данные (решение 10.12): по поездке без водителя — автор, по
+   * поездке с водителем — рецепция, пока водители не в Telegram. АХО может
+   * внести за отсутствующего. Но исправить уже внесённое до приёма может
+   * только тот, кто вносил, — и АХО тоже: обе сотрудницы рецепции состоят
+   * в АХО, и исключение для неё отменило бы правило «вносит один». После
+   * приёма АХО исправляет через «Исправить показание» с причиной.
+   */
+  const byReception = actor.isReception && trip.needs_driver && !DRIVER_TELEGRAM_ENABLED;
+  const byAuthor = trip.author_id === actor.employeeId && !trip.needs_driver;
+
+  if (!actor.isAho && !byReception && !byAuthor) {
+    if (trip.author_id !== actor.employeeId) {
+      return { ok: false, reason: 'Поездка не найдена или недоступна.' };
+    }
+    return {
+      ok: false,
+      reason: DRIVER_TELEGRAM_ENABLED
+        ? 'Поездку с водителем возвращает водитель через Telegram.'
+        : 'Данные возврата поездки с водителем вносит рецепция.',
+    };
   }
   const parsed = returnSchema.safeParse(input);
   if (!parsed.success) return { ok: false, reason: parsed.error.issues[0].message };
@@ -106,6 +126,16 @@ export async function submitReturn(
     // Такого быть не должно: снимок ставится при выдаче ключей. Но если его
     // нет, считать пробег не от чего, и молча писать значение нельзя.
     return { ok: false, reason: 'У поездки нет начального показания. Обратитесь в АХО.' };
+  }
+
+  // Данные вносит один человек (решение 10.12). Исправить их до приёма ключей
+  // может только он: иначе двое из рецепции перезаписывали бы друг друга.
+  if (trip.odometer_end_km !== null) {
+    const entered = (await loadReturnAuthors([tripId])).get(tripId) ?? null;
+
+    if (!entered || entered.employeeId !== actor.employeeId) {
+      return { ok: false, reason: alreadyEnteredReason(entered) };
+    }
   }
 
   // Требование: значение меньше начального не сохраняется, человек вводит
@@ -135,14 +165,30 @@ export async function submitReturn(
     .eq('id', tripId)
     .eq('status', 'in_trip');
 
-  if (!actor.isAho) update.eq('author_id', actor.employeeId).eq('needs_driver', false);
+  // Условие на прежнее значение — в самой записи: двое, нажавшие одновременно,
+  // прочитали пустой одометр оба, а запишет только первый.
+  if (trip.odometer_end_km === null) update.is('odometer_end_km', null);
+  else update.eq('odometer_end_km', trip.odometer_end_km);
+
+  if (!actor.isAho) {
+    if (byReception) update.eq('needs_driver', true);
+    else update.eq('author_id', actor.employeeId).eq('needs_driver', false);
+  }
   const { data: updated, error: updateError } = await update.select('id').maybeSingle<{ id: number }>();
 
   if (updateError) {
     console.error(`Поездка #${tripId}: не удалось записать возврат`, updateError);
     return { ok: false, reason: 'Не получилось сохранить. Попробуйте ещё раз.' };
   }
-  if (!updated) return { ok: false, reason: 'Поездка изменилась. Обновите экран.' };
+  if (!updated) {
+    const entered = (await loadReturnAuthors([tripId])).get(tripId) ?? null;
+    return {
+      ok: false,
+      reason: entered && entered.employeeId !== actor.employeeId
+        ? alreadyEnteredReason(entered)
+        : 'Поездка изменилась. Обновите экран.',
+    };
+  }
 
   // История показаний: сюда же потом лягут исправления после закрытия.
   const { error: readingError } = await db.from('odometer_readings').insert({
@@ -173,7 +219,7 @@ export async function submitReturn(
 
   // К10 уходит и на замечание, и на примечание: АХО решает, что с этим делать.
   if (!input.conditionOk || input.note.trim()) {
-    await notifyAhoRemark(tripId);
+    await notifyAhoRemark(tripId, { employeeId: actor.employeeId });
   }
 
   // Показание передано — запрашивать его второй раз карточке К8 незачем.
@@ -181,6 +227,18 @@ export async function submitReturn(
     title: 'Показание одометра принято',
     note: `Записано ${input.odometerKm.toLocaleString('ru-RU')} км. Осталось сдать ключи на рецепции.`,
   });
+
+  // К18 лежит у всей рецепции. Данные внёс один — у остальных карточку
+  // заменяет итог с его именем, чтобы никто не начал вносить второй раз.
+  if (trip.needs_driver) {
+    const entered = (await loadReturnAuthors([tripId])).get(tripId);
+    await retireTripCards(tripId, ['K18'], {
+      title: 'Данные возврата внесены',
+      note: entered
+        ? `${entered.name}, ${formatMoment(new Date(entered.at))}: ${input.odometerKm.toLocaleString('ru-RU')} км.`
+        : `Записано ${input.odometerKm.toLocaleString('ru-RU')} км.`,
+    });
+  }
 
   return { ok: true };
 }
@@ -214,7 +272,9 @@ export async function acceptKeys(tripId: number, employeeId: string): Promise<Re
   if (trip.odometer_end_km === null) {
     return {
       ok: false,
-      reason: 'Нет показания одометра. Дождитесь, пока его передаст автор или водитель.',
+      reason: DRIVER_TELEGRAM_ENABLED || !trip.needs_driver
+        ? 'Нет показания одометра. Дождитесь, пока его передаст автор или водитель.'
+        : 'Нет показания одометра. Внесите данные возврата в форме «Принять».',
     };
   }
 

@@ -1,4 +1,9 @@
-import { documentsDeepLink, screenDeepLink, tripDeepLink } from '@/config/app';
+import {
+  DRIVER_TELEGRAM_ENABLED,
+  documentsDeepLink,
+  screenDeepLink,
+  tripDeepLink,
+} from '@/config/app';
 import { formatPeriod } from '@/lib/datetime';
 import { tripLabelFrom } from '@/modules/trips/tripLabel';
 
@@ -150,6 +155,30 @@ export interface TripCardData {
   driverLabel: string | null;
   authorName: string;
   participantNames: string[];
+  /** Нужны документы финотдела. Не задано — нужны, как у всех заявок до 10.12. */
+  needsDocuments?: boolean;
+  /** Автор едет сам. Не задано — едет. */
+  authorTravels?: boolean;
+}
+
+/** Кто едет: участники и автор, если он едет сам. */
+export function travelerNames(trip: TripCardData): string[] {
+  return trip.authorTravels === false
+    ? trip.participantNames
+    : [trip.authorName, ...trip.participantNames];
+}
+
+/** Что забрать на рецепции перед выездом. */
+function pickupNote(trip: TripCardData): string {
+  const documents = trip.needsDocuments !== false;
+  if (trip.driverLabel) {
+    return documents
+      ? 'Документы — на рецепции перед выездом, ключи рецепция выдаст водителю.'
+      : 'Ключи рецепция выдаст водителю.';
+  }
+  return documents
+    ? 'Документы и ключи — на рецепции перед выездом.'
+    : 'Ключи — на рецепции перед выездом.';
 }
 
 function period(trip: TripCardData): string {
@@ -183,14 +212,21 @@ export function cardK1(trip: TripCardData): unknown {
       { title: 'Машина', value: trip.carLabel ?? 'не выбрана' },
       { title: 'Водитель', value: trip.driverLabel ?? 'без водителя' },
       { title: 'Договор', value: trip.contract },
-      {
-        title: 'Участники',
-        value: trip.participantNames.length > 0 ? trip.participantNames.join(', ') : 'только вы',
-      },
+      trip.authorTravels === false
+        ? { title: 'Едут', value: trip.participantNames.join(', ') }
+        : {
+            title: 'Участники',
+            value: trip.participantNames.length > 0 ? trip.participantNames.join(', ') : 'только вы',
+          },
+      { title: 'Поездка', value: trip.needsDocuments === false ? 'по Минску' : 'в область' },
     ],
-    note: trip.driverLabel
-      ? 'Водителю отправлен запрос подтверждения. Документы подготовит финотдел, ключи заберёте на рецепции перед выездом.'
-      : 'Документы подготовит финотдел, ключи заберёте на рецепции перед выездом.',
+    note: [
+      trip.driverLabel && DRIVER_TELEGRAM_ENABLED ? 'Водителю отправлен запрос подтверждения.' : null,
+      trip.needsDocuments === false
+        ? 'Поездка по Минску: документы не нужны.'
+        : 'Документы подготовит финотдел.',
+      pickupNote(trip),
+    ].filter((line): line is string => line !== null).join(' '),
     actions: [
       { kind: 'open', title: 'Открыть', tripId: trip.id },
       {
@@ -250,17 +286,32 @@ export function cardCancelConfirm(
  * отмечает готовность, и заставлять его для этого открывать вкладку —
  * лишний шаг на каждой заявке.
  */
-export function cardK3(trip: TripCardData, docsRevision: number, recheck: boolean, changes: string[] = []): unknown {
+/**
+ * `state`: `new` — заявку только что создали; `changed` — изменили, пока
+ * документы ещё не были готовы; `recheck` — изменили после отметки «готовы».
+ */
+export function cardK3(
+  trip: TripCardData,
+  docsRevision: number,
+  state: 'new' | 'changed' | 'recheck',
+  changes: string[] = [],
+): unknown {
+  const recheck = state === 'recheck';
   return buildCard({
     title: recheck
       ? `${label(trip)} · изменилась, нужна повторная проверка`
-      : `${label(trip)} · новая заявка`,
+      : state === 'changed'
+        ? `${label(trip)} · заявка изменилась`
+        : `${label(trip)} · новая заявка`,
     subtitle: subline(trip),
     facts: [
       {
-        title: 'Участники',
-        value: [trip.authorName, ...trip.participantNames].join(', '),
+        title: 'Едут',
+        value: travelerNames(trip).join(', '),
       },
+      ...(trip.authorTravels === false
+        ? [{ title: 'Оформил', value: `${trip.authorName} (сам не едет)` }]
+        : []),
       { title: 'Договор', value: trip.contract },
       { title: 'Цель', value: trip.purpose },
       { title: 'Машина', value: trip.carLabel ?? 'не выбрана' },
@@ -268,12 +319,14 @@ export function cardK3(trip: TripCardData, docsRevision: number, recheck: boolea
     ],
     // Перечень изменений в карточке, а не только во вкладке: финотдел должен
     // понимать, что перепроверять, не открывая приложение.
-    note: recheck
-      ? [
-          'Прежний комплект документов неактуален.',
+    note: state === 'new'
+      ? undefined
+      : [
+          recheck
+            ? 'Прежний комплект документов неактуален.'
+            : 'Готовьте документы по актуальным данным.',
           ...(changes.length > 0 ? ['', 'Изменилось:', ...changes.map((line) => `• ${line}`)] : []),
-        ].join('\n')
-      : undefined,
+        ].join('\n'),
     actions: [
       {
         kind: 'submit',
@@ -292,7 +345,30 @@ export function cardK3(trip: TripCardData, docsRevision: number, recheck: boolea
  * Без кнопок: по требованиям это уведомление, а не запрос действия. Главное
  * в нём — срок возврата, поэтому он в заголовке, а не в полях.
  */
-export function cardK7(trip: TripCardData, returnBy: string, odometerStartKm: number): unknown {
+export function cardK7(
+  trip: TripCardData,
+  returnBy: string,
+  odometerStartKm: number,
+  /**
+   * Автор отвечает за возврат, даже если сам не ехал (решение 10.12).
+   * Участникам срок возврата и одометр не пишутся: вносить данные возврата и
+   * сдавать машину — не их дело, и просьба об этом их только запутает.
+   */
+  forAuthor = true,
+): unknown {
+  if (!forAuthor) {
+    return buildCard({
+      title: 'Хорошей поездки.',
+      subtitle: subline(trip),
+      facts: [
+        { title: 'Машина', value: trip.carLabel ?? 'не выбрана' },
+        { title: 'Водитель', value: trip.driverLabel ?? 'без водителя' },
+        { title: 'Ответственный', value: trip.authorName },
+      ],
+      actions: [{ kind: 'open', title: 'Открыть', tripId: trip.id }],
+    });
+  }
+
   return buildCard({
     title: 'Хорошей поездки.',
     subtitle: subline(trip),
@@ -304,12 +380,16 @@ export function cardK7(trip: TripCardData, returnBy: string, odometerStartKm: nu
         value: `${odometerStartKm.toLocaleString('ru-RU')} км`,
       },
     ],
-    note: 'При возврате понадобится показание одометра — запишите его перед сдачей ключей.',
+    // С водителем показание вносит рецепция (решение 10.12): едущим его
+    // записывать незачем.
+    note: trip.driverLabel && !DRIVER_TELEGRAM_ENABLED
+      ? `Вернуть машину нужно до ${returnBy}.`
+      : `Вернуть машину нужно до ${returnBy}. При возврате понадобится показание одометра — запишите его перед сдачей ключей.`,
     actions: [{ kind: 'open', title: 'Открыть', tripId: trip.id }],
   });
 }
 
-/** К4: автору — документы готовы. */
+/** К4: едущим — документы готовы. */
 export function cardK4(trip: TripCardData): unknown {
   return buildCard({
     title: `${label(trip)} · документы готовы`,
@@ -318,7 +398,7 @@ export function cardK4(trip: TripCardData): unknown {
       { title: 'Машина', value: trip.carLabel ?? 'не выбрана' },
       { title: 'Водитель', value: trip.driverLabel ?? 'без водителя' },
     ],
-    note: 'Заберите документы и ключи на рецепции перед выездом.',
+    note: pickupNote(trip),
     actions: [{ kind: 'open', title: 'Открыть', tripId: trip.id }],
   });
 }
@@ -450,12 +530,14 @@ export function cardK5(
       { title: 'Машина', value: trip.carLabel ?? 'не выбрана' },
       { title: 'Водитель', value: trip.driverLabel ?? 'без водителя' },
       // Главное в этой карточке: из-за документов человек утром не уедет.
-      { title: 'Документы', value: docsReady ? 'готовы' : 'ещё готовят' },
+      ...(trip.needsDocuments === false
+        ? []
+        : [{ title: 'Документы', value: docsReady ? 'готовы' : 'ещё готовят' }]),
     ],
     // Имени сотрудника в тексте нет намеренно: человек на рецепции меняется,
     // а сообщения остаются. То же правило, что с адресатом К14 — роль, не имя.
-    note: docsReady
-      ? 'Документы и ключи — на рецепции перед выездом.'
+    note: docsReady || trip.needsDocuments === false
+      ? pickupNote(trip)
       : 'Документы ещё не готовы, а без них ключи не выдают. Если выезд ранний, напомните финотделу сегодня.',
     actions: [{ kind: 'open', title: 'Открыть', tripId: trip.id }],
   });
@@ -540,6 +622,39 @@ export function cardK15(trip: TripCardData, returnBy: string, odometerIn: boolea
   });
 }
 
+/**
+ * К18: рецепции — поездка с водителем должна вернуться, внесите данные.
+ *
+ * Водители Telegram не используют (решение 10.12): одометр, состояние и
+ * заправку у водителя спрашивает рецепция и вносит сама. Карточка уходит
+ * всей рецепции, а вносит один — у остальных её заменяет итог с именем.
+ * Полей в карточке нет намеренно: два человека, заполнившие одну форму в
+ * чате, — ровно то, чего здесь надо избежать. Ввод — на экране рецепции.
+ */
+export function cardK18(
+  trip: TripCardData,
+  returnBy: string,
+  driverPhone: string | null,
+  repeat = false,
+): unknown {
+  return buildCard({
+    title: repeat
+      ? `${label(trip)} · данные возврата так и не внесены`
+      : `${label(trip)} · время возврата`,
+    subtitle: subline(trip),
+    facts: [
+      { title: 'Машина', value: trip.carLabel ?? '—' },
+      { title: 'Водитель', value: trip.driverLabel ?? '—' },
+      ...(driverPhone ? [{ title: 'Телефон', value: driverPhone }] : []),
+      { title: 'Вернуть', value: returnBy },
+    ],
+    note:
+      'Узнайте у водителя показание одометра, состояние машины и заправку и внесите их ' +
+      'на экране рецепции — кнопкой «Принять».',
+    actions: [{ kind: 'screen', title: 'Открыть экран рецепции', screen: 'reception' }],
+  });
+}
+
 /** Что случилось с заявкой — для К12 и Т4. */
 export type TripChange = 'rescheduled' | 'cancelled' | 'driver_changed' | 'data_changed';
 
@@ -615,7 +730,9 @@ export function cardK13(
     if (canChoose) {
       return affected.kind === 'car'
         ? 'Выберите другую машину из списка — бронь переедет на неё.'
-        : 'Назначьте другого водителя из списка — ему уйдёт запрос подтверждения.';
+        : DRIVER_TELEGRAM_ENABLED
+          ? 'Назначьте другого водителя из списка — ему уйдёт запрос подтверждения.'
+          : 'Назначьте другого водителя из списка и предупредите его по телефону.';
     }
     if (mayChoose && affected.unknownFree) {
       return 'Кто свободен на эти даты — видно в заявке. Поездку можно также перенести или отменить.';
@@ -1143,18 +1260,17 @@ export function cardK17(trip: TripCardData): unknown {
 }
 
 export function cardK2(trip: TripCardData): unknown {
-  const people = [trip.authorName, ...trip.participantNames].join(', ');
-
   return buildCard({
     title: `Вас добавили: ${label(trip)}`,
     subtitle: subline(trip),
     facts: [
-      { title: 'Едут', value: people },
+      { title: 'Едут', value: travelerNames(trip).join(', ') },
+      { title: 'Оформил', value: trip.authorName },
       { title: 'Машина', value: trip.carLabel ?? 'не выбрана' },
       { title: 'Водитель', value: trip.driverLabel ?? 'без водителя' },
       { title: 'Цель', value: trip.purpose },
     ],
-    note: 'Заявку оформил автор поездки — изменить её можно только через него или АХО.',
+    note: `Изменить заявку может ${trip.authorName} или АХО. ${pickupNote(trip)}`,
     actions: [{ kind: 'open', title: 'Открыть', tripId: trip.id }],
   });
 }

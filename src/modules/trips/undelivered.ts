@@ -2,6 +2,7 @@ import 'server-only';
 
 import { cardUndelivered } from '@/lib/bots/cards';
 import { sendCard } from '@/lib/bots/teamsSender';
+import { DRIVER_TELEGRAM_ENABLED } from '@/config/app';
 import { getDb } from '@/config/supabase';
 import { deliverOnce, skipDelivery } from '@/modules/notifications/outbox';
 
@@ -79,6 +80,12 @@ export async function skipDriverDelivery(
   entry: OutboxEntry,
   info: UndeliveredInfo,
 ): Promise<void> {
+  // Telegram выключен для всех водителей: «не доставлено» — норма, а не
+  // повод писать АХО по каждому назначению.
+  if (!DRIVER_TELEGRAM_ENABLED) {
+    return;
+  }
+
   await skipDelivery(entry, 'У водителя не подключён Telegram');
 
   try {

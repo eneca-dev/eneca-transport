@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState, useTransition } from 'react';
 import { ArrowLeft, ChevronDown } from 'lucide-react';
 
 import { BADGE, BADGE_DOT, BUTTON_PRIMARY, BUTTON_SECONDARY } from '@/components/controls';
+import { DRIVER_TELEGRAM_ENABLED } from '@/config/app';
 import { useNavCounts } from '@/components/NavCounts';
 import { useTeamsAuth } from '@/components/TeamsAuth';
 import { formatMoment, formatPeriod } from '@/lib/datetime';
@@ -65,6 +66,8 @@ const EVENT_LABEL: Record<string, string> = {
   driver_unassigned: 'водитель снят: недоступен',
   docs_ready: 'документы готовы',
   keys_issued: 'ключи выданы',
+  keys_issue_undone: 'рецепция отменила выдачу ключей',
+  close_undone: 'рецепция отменила приём ключей',
   return_submitted: 'передано показание одометра',
   driver_return_completed: 'водитель закончил оформление возврата',
   keys_returned: 'ключи приняты',
@@ -112,9 +115,9 @@ export function TripCardScreen({ tripId }: TripCardScreenProps) {
   useEffect(load, [load]);
 
   /**
-   * Возврат оформляет и исправляет автор поездки без водителя: поездку с
-   * водителем возвращает сам водитель из Telegram, и две точки ввода одометра
-   * расходились бы.
+   * Возврат оформляет и исправляет автор поездки без водителя: данные поездки
+   * с водителем вносит рецепция при приёме ключей (а с Telegram — водитель), и
+   * две точки ввода одометра расходились бы.
    *
    * Исправление доступно, пока рецепция не приняла ключи — так записано в
    * требованиях: «ошибка до закрытия поездки — отправитель исправляет своё
@@ -122,8 +125,12 @@ export function TripCardScreen({ tripId }: TripCardScreenProps) {
    */
   const isAho = employee.roles.includes('aho');
 
+  // Автор или АХО — так же, как в returnService.ts на сервере. Автор без
+  // водителя теперь не всегда тот, кто сейчас смотрит карточку: заявку мог
+  // оформить АХО по чужой просьбе, и тогда АХО должна суметь оформить возврат
+  // и сама, если автор не воспользуется приложением.
   const canReturn =
-    trip !== null && trip.status === 'in_trip' && !trip.needsDriver && trip.isAuthor;
+    trip !== null && trip.status === 'in_trip' && !trip.needsDriver && (trip.isAuthor || isAho);
   const correcting = trip !== null && trip.odometerEndKm !== null;
 
   /**
@@ -152,11 +159,12 @@ export function TripCardScreen({ tripId }: TripCardScreenProps) {
     isAho &&
     trip.needsDriver &&
     (trip.driverName === null ||
-      trip.driverConfirmation === 'declined' ||
-      trip.driverConfirmation === 'timeout');
+      (DRIVER_TELEGRAM_ENABLED &&
+        (trip.driverConfirmation === 'declined' || trip.driverConfirmation === 'timeout')));
 
   /** Подтвердить за водителя: он ответил голосом по телефону. */
   const canConfirmForDriver =
+    DRIVER_TELEGRAM_ENABLED &&
     canChange &&
     isAho &&
     trip.needsDriver &&
@@ -231,7 +239,7 @@ export function TripCardScreen({ tripId }: TripCardScreenProps) {
   const step = state.waitingFor === null ? nextStep(trip, viewer) : null;
 
   const people = [
-    `${trip.authorName} (автор)`,
+    ...(trip.authorTravels ? [`${trip.authorName} (автор)`] : []),
     ...trip.participants.map((person) => person.displayName),
   ].join(', ');
 
@@ -275,6 +283,16 @@ export function TripCardScreen({ tripId }: TripCardScreenProps) {
           <dt className="text-fg-soft">Едут</dt>
           <dd className="min-w-0 break-words">{people}</dd>
 
+          {!trip.authorTravels && (
+            <>
+              <dt className="text-fg-soft">Оформил</dt>
+              <dd className="min-w-0 break-words">{trip.authorName}, сам не едет</dd>
+            </>
+          )}
+
+          <dt className="text-fg-soft">Куда</dt>
+          <dd>{trip.needsDocuments ? 'в область, с документами' : 'по Минску, без документов'}</dd>
+
           <dt className="text-fg-soft">Машина</dt>
           <dd>{trip.carModel ? `${trip.carModel} ${trip.carPlate}` : 'не выбрана'}</dd>
 
@@ -285,12 +303,16 @@ export function TripCardScreen({ tripId }: TripCardScreenProps) {
               <dt className="text-fg-soft">Водитель</dt>
               <dd className="flex flex-wrap items-center gap-2">
                 {trip.driverName ?? 'не назначен'}
-                <span
-                  className={`${BADGE} ${TONE_CLASS[CONFIRMATION_TONE[trip.driverConfirmation]]}`}
-                >
-                  <span className={BADGE_DOT} aria-hidden />
-                  {CONFIRMATION_LABEL[trip.driverConfirmation]}
-                </span>
+                {/* Без Telegram водитель не подтверждает назначение: рецепция
+                    договаривается с ним по телефону (решение 10.12). */}
+                {DRIVER_TELEGRAM_ENABLED && (
+                  <span
+                    className={`${BADGE} ${TONE_CLASS[CONFIRMATION_TONE[trip.driverConfirmation]]}`}
+                  >
+                    <span className={BADGE_DOT} aria-hidden />
+                    {CONFIRMATION_LABEL[trip.driverConfirmation]}
+                  </span>
+                )}
               </dd>
             </>
           )}
@@ -449,7 +471,7 @@ export function TripCardScreen({ tripId }: TripCardScreenProps) {
                 }}
                 className={BUTTON_SECONDARY}
               >
-                Маршрут, договор, цель, участники
+                Маршрут, участники, Минск / область
               </button>
             )}
 

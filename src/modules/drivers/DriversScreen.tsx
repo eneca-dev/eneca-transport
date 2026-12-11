@@ -5,7 +5,7 @@ import { Plus } from 'lucide-react';
 
 import { BUTTON_PRIMARY_SM } from '@/components/controls';
 import { useTeamsAuth } from '@/components/TeamsAuth';
-import { TELEGRAM_BOT_LINK } from '@/config/app';
+import { DRIVER_TELEGRAM_ENABLED, TELEGRAM_BOT_LINK } from '@/config/app';
 
 import {
   addUnavailability,
@@ -116,18 +116,20 @@ export function DriversScreen() {
         )}
       </div>
 
-      <p className="mb-4 text-sm text-fg-soft">
-        Водитель подключается сам: откройте ему{' '}
-        <a
-          href={TELEGRAM_BOT_LINK}
-          target="_blank"
-          rel="noreferrer"
-          className="text-brand-text underline underline-offset-2"
-        >
-          бота в Telegram
-        </a>{' '}
-        и продиктуйте код из кнопки «Выдать код». Код действует сутки и вводится один раз.
-      </p>
+      {DRIVER_TELEGRAM_ENABLED && (
+        <p className="mb-4 text-sm text-fg-soft">
+          Водитель подключается сам: откройте ему{' '}
+          <a
+            href={TELEGRAM_BOT_LINK}
+            target="_blank"
+            rel="noreferrer"
+            className="text-brand-text underline underline-offset-2"
+          >
+            бота в Telegram
+          </a>{' '}
+          и продиктуйте код из кнопки «Выдать код». Код действует сутки и вводится один раз.
+        </p>
+      )}
 
       {error && (
         <p className="mb-4 rounded-md border border-bad-line bg-bad px-4 py-3 text-sm text-bad-fg">

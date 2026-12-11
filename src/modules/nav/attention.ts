@@ -1,4 +1,4 @@
-import { URGENT_SOON_MINUTES, URGENT_TRIP_HOURS } from '@/config/app';
+import { DRIVER_TELEGRAM_ENABLED, URGENT_SOON_MINUTES, URGENT_TRIP_HOURS } from '@/config/app';
 import { formatMoment, formatTime } from '@/lib/datetime';
 
 /**
@@ -356,7 +356,7 @@ function myWork(
       continue;
     }
 
-    if (trip.needsDriver && trip.driverConfirmation === 'declined') {
+    if (DRIVER_TELEGRAM_ENABLED && trip.needsDriver && trip.driverConfirmation === 'declined') {
       rows.push({
         rank: 4,
         row: {

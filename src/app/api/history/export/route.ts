@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { AccessError, requireRole } from '@/lib/auth/currentEmployee';
 import { buildJournalWorkbook } from '@/modules/history/journalExport';
-import { listHistory } from '@/modules/history/queries';
+import { listHistory, listRepairMileage } from '@/modules/history/queries';
 
 /**
  * Выгрузка в Excel (Э7) по машинам или по водителям — лист на каждую машину
@@ -67,7 +67,14 @@ export async function POST(request: Request): Promise<Response> {
       department: department || undefined,
   });
 
-  const workbook = buildJournalWorkbook(rows, { since, until, groupBy });
+  // Пробег без поездки — только в журнале машин и без фильтров по людям:
+  // ни сотрудника, ни водителя, ни отдела у него нет.
+  const mileage =
+    groupBy === 'car' && !driverId && !employeeId && !department
+      ? await listRepairMileage({ since, until, carId: carId ?? undefined })
+      : [];
+
+  const workbook = buildJournalWorkbook(rows, { since, until, groupBy }, mileage);
   const buffer = await workbook.xlsx.writeBuffer();
   // Имя файла — только ASCII: кириллица в Content-Disposition требует
   // RFC 5987-кодирования, а клиент всё равно переопределяет имя сам.

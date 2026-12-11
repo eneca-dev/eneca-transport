@@ -1,10 +1,12 @@
 import 'server-only';
 
+import { DRIVER_TELEGRAM_ENABLED } from '@/config/app';
 import { getDb } from '@/config/supabase';
 import { formatPeriod } from '@/lib/datetime';
 import { notifyFinanceNewRequest } from '@/modules/documents/notify';
 import { retireTripCards } from '@/modules/notifications/retire';
 
+import { ASSIGNED_DRIVER_CONFIRMATION } from './assignment';
 import { unavailableResourceMessage } from './availability';
 import {
   notifyDriverAssigned,
@@ -167,8 +169,9 @@ export async function rescheduleTrip(
       // Прежний комплект документов выписан на старые даты.
       docs_recheck_required: true,
       // Новое время — новое подтверждение, отсчёт 15 минут начинается заново.
+      // Без Telegram подтверждать нечем, назначение остаётся подтверждённым.
       ...(hasDriver
-        ? { driver_confirmation: 'pending', driver_assigned_at: now }
+        ? { driver_confirmation: ASSIGNED_DRIVER_CONFIRMATION, driver_assigned_at: now }
         : {}),
       updated_at: now,
     })
@@ -268,7 +271,7 @@ export async function assignDriver(
     .update({
       needs_driver: true,
       driver_id: driverId,
-      driver_confirmation: 'pending',
+      driver_confirmation: ASSIGNED_DRIVER_CONFIRMATION,
       driver_assigned_at: now,
       docs_recheck_required: true,
       updated_at: now,
@@ -325,7 +328,9 @@ export async function assignDriver(
   // АХО и автора больше не нужны.
   await retireTripCards(tripId, ['K14', 'K16'], {
     title: 'Водитель назначен',
-    note: `Поездку ведёт ${next}. Ему ушёл запрос подтверждения.`,
+    note: DRIVER_TELEGRAM_ENABLED
+      ? `Поездку ведёт ${next}. Ему ушёл запрос подтверждения.`
+      : `Поездку ведёт ${next}.`,
   });
 
   return { ok: true };
@@ -495,6 +500,7 @@ export interface EditInput {
   contract: string;
   purpose: string;
   participantIds: string[];
+  needsDocuments: boolean;
 }
 
 /** Одно изменённое поле — для журнала и для перечня в К12 и Э5. */
@@ -528,9 +534,15 @@ export async function editTrip(
 
   const { data: current, error: currentError } = await db
     .from('trips')
-    .select('route, contract, purpose')
+    .select('route, contract, purpose, needs_documents, author_travels')
     .eq('id', tripId)
-    .maybeSingle<{ route: string; contract: string; purpose: string }>();
+    .maybeSingle<{
+      route: string;
+      contract: string;
+      purpose: string;
+      needs_documents: boolean;
+      author_travels: boolean;
+    }>();
 
   if (currentError || !current) {
     return { ok: false, reason: 'Не удалось прочитать заявку.' };
@@ -560,7 +572,14 @@ export async function editTrip(
   if (current.purpose !== input.purpose) {
     changes.push({ field: 'Цель', was: current.purpose, became: input.purpose });
   }
-
+  if (current.needs_documents !== input.needsDocuments) {
+    const scope = (needs: boolean) => (needs ? 'в область' : 'по Минску');
+    changes.push({
+      field: 'Куда',
+      was: scope(current.needs_documents),
+      became: scope(input.needsDocuments),
+    });
+  }
   const participantsChanged =
     wasIds.size !== becameIds.size || [...wasIds].some((id) => !becameIds.has(id));
 
@@ -596,7 +615,7 @@ export async function editTrip(
 
   const now = new Date().toISOString();
 
-  const { data: updated, error } = await db.rpc('save_trip_details', {
+  const { data: updated, error } = await db.rpc('save_trip_details_v2', {
     p_trip_id: tripId,
     p_actor: employeeId,
     p_revision: trip.docs_revision,
@@ -604,9 +623,15 @@ export async function editTrip(
     p_contract: input.contract,
     p_purpose: input.purpose,
     p_participants: participantsChanged ? [...becameIds] : null,
+    p_needs_documents: input.needsDocuments,
+    // Кому принадлежит заявка — решают при создании, правка это не меняет.
+    p_author_travels: current.author_travels,
     p_changes: changes,
   });
 
+  if (error?.code === 'P0001' && error.message === 'trip_no_travelers') {
+    return { ok: false, reason: 'Автор не едет — добавьте тех, кто поедет.' };
+  }
   if (error) {
     console.error(`Поездка #${tripId}: не удалось сохранить правку`, error);
     return { ok: false, reason: 'Не получилось сохранить. Попробуйте ещё раз.' };

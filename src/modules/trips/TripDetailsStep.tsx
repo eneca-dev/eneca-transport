@@ -2,6 +2,7 @@
 
 import { BUTTON_PRIMARY, FIELD } from '@/components/controls';
 
+import { AuthorPicker } from './AuthorPicker';
 import { ParticipantPicker } from './ParticipantPicker';
 
 import type { FormEvent } from 'react';
@@ -18,18 +19,38 @@ export interface TripDetails {
   purpose: string;
   participants: EmployeeOption[];
   needsDriver: boolean;
+  /**
+   * В область — нужны документы финотдела, по Минску — нет. `null` — автор
+   * ещё не выбрал: значения по умолчанию нет намеренно, ошибка в любую
+   * сторону либо задержит выезд, либо отправит людей без документов.
+   */
+  needsDocuments: boolean | null;
+  /**
+   * Кому принадлежит заявка. `null` — тому, кто создаёт. Выбрать другого
+   * может только АХО или рецепция, когда бронируют машину по чужой просьбе —
+   * см. `canAssignAuthor`.
+   */
+  author: EmployeeOption | null;
 }
 
 interface TripDetailsStepProps {
   value: TripDetails;
   pending: boolean;
+  /** АХО и рецепция могут назначить автором другого сотрудника. */
+  canAssignAuthor: boolean;
   onChange: (details: TripDetails) => void;
   onNext: () => void;
 }
 
 const LABEL = 'mb-1 block text-xs font-medium text-fg-soft';
 
-export function TripDetailsStep({ value, pending, onChange, onNext }: TripDetailsStepProps) {
+export function TripDetailsStep({
+  value,
+  pending,
+  canAssignAuthor,
+  onChange,
+  onNext,
+}: TripDetailsStepProps) {
   function set<K extends keyof TripDetails>(key: K, next: TripDetails[K]) {
     onChange({ ...value, [key]: next });
   }
@@ -83,6 +104,37 @@ export function TripDetailsStep({ value, pending, onChange, onNext }: TripDetail
         </fieldset>
       </div>
 
+      <fieldset className="mt-4">
+        <legend className={LABEL}>Куда</legend>
+        <div className="flex flex-wrap gap-4">
+          <label className="flex items-center gap-1.5 text-sm">
+            <input
+              type="radio"
+              name="needsDocuments"
+              checked={value.needsDocuments === false}
+              onChange={() => set('needsDocuments', false)}
+              className="accent-brand"
+            />
+            по Минску
+          </label>
+          <label className="flex items-center gap-1.5 text-sm">
+            <input
+              type="radio"
+              name="needsDocuments"
+              checked={value.needsDocuments === true}
+              onChange={() => set('needsDocuments', true)}
+              className="accent-brand"
+            />
+            в область
+          </label>
+        </div>
+        <p className="mt-1 text-xs text-fg-soft">
+          {value.needsDocuments === false
+            ? 'По Минску документы не нужны: заявка сразу идёт на рецепцию.'
+            : 'В область документы готовит финотдел, ключи выдают вместе с ними.'}
+        </p>
+      </fieldset>
+
       <label className="mt-4 block">
         <span className={LABEL}>Маршрут</span>
         <input
@@ -93,6 +145,17 @@ export function TripDetailsStep({ value, pending, onChange, onNext }: TripDetail
         />
       </label>
 
+      {canAssignAuthor && (
+        <div className="mt-4">
+          <span className={LABEL}>Кому принадлежит заявка</span>
+          <AuthorPicker selected={value.author} onChange={(person) => set('author', person)} />
+          <p className="mt-1 text-xs text-fg-soft">
+            Если бронируете по чужой просьбе — выберите этого сотрудника: ему придут все карточки
+            о поездке, и он отвечает за возврат, если без водителя.
+          </p>
+        </div>
+      )}
+
       <div className="mt-4">
         <span className={LABEL}>Участники</span>
         <ParticipantPicker
@@ -100,8 +163,7 @@ export function TripDetailsStep({ value, pending, onChange, onNext }: TripDetail
           onChange={(people) => set('participants', people)}
         />
         <p className="mt-1 text-xs text-fg-soft">
-          Вас добавлять не нужно — вы автор поездки. Участники получат уведомление и смогут
-          открыть карточку.
+          Остальные, кто едет в этой поездке. Каждому придёт уведомление с деталями.
         </p>
       </div>
 
@@ -147,7 +209,7 @@ export function TripDetailsStep({ value, pending, onChange, onNext }: TripDetail
               onChange={() => set('needsDriver', false)}
               className="accent-brand"
             />
-            нет, поеду сам
+            {value.author ? `нет, за рулём ${value.author.displayName}` : 'нет, поеду сам'}
           </label>
         </div>
       </fieldset>

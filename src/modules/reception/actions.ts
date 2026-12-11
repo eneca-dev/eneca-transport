@@ -8,13 +8,15 @@ import { AccessError, requireRole } from '@/lib/auth/currentEmployee';
 
 import { retireTripCards } from '@/modules/notifications/retire';
 import { issueTooSoon, issueTooSoonReason } from '@/modules/trips/bookingConflicts';
-import { acceptKeys } from '@/modules/trips/returnService';
+import { acceptKeys, submitReturn } from '@/modules/trips/returnService';
 import { tripLabelFrom } from '@/modules/trips/tripLabel';
 
 import { notifyKeysIssued } from './notify';
 import { listReceptionDay } from './queries';
+import { undoClose, undoIssue } from './undo';
 
 import type { ActionResult } from '@/lib/types';
+import type { ReturnInput } from '@/modules/trips/returnService';
 import type { ReceptionDay } from './queries';
 
 /**
@@ -62,6 +64,7 @@ interface TripForIssue {
   docs_ready_at: string | null;
   docs_recheck_required: boolean;
   docs_revision: number;
+  needs_documents: boolean;
   keys_issued_at: string | null;
 }
 
@@ -89,7 +92,7 @@ export async function issueKeys(
 
     const { data: trip, error } = await db
       .from('trips')
-      .select('id, status, car_id, docs_ready_at, docs_recheck_required, docs_revision, keys_issued_at')
+      .select('id, status, car_id, docs_ready_at, docs_recheck_required, docs_revision, needs_documents, keys_issued_at')
       .eq('id', parsed.data)
       .maybeSingle<TripForIssue>();
 
@@ -102,9 +105,10 @@ export async function issueKeys(
     if (!['booked', 'docs_ready'].includes(trip.status)) {
       return { success: false, error: 'Заявка отменена или уже закрыта.' };
     }
-    if (trip.docs_ready_at === null || trip.docs_recheck_required) {
+    if (trip.needs_documents && (trip.docs_ready_at === null || trip.docs_recheck_required)) {
       // Рецепция выдаёт документы вместе с ключами: без готовых документов
       // выдавать нечего. Если ехать нужно срочно, отметить готовность может АХО.
+      // Поездке по Минску документы не нужны, ключи выдаются сразу.
       return {
         success: false,
         error: 'Документы не готовы. Ключи выдаются вместе с документами.',
@@ -159,7 +163,7 @@ export async function issueKeys(
 
     const now = new Date().toISOString();
 
-    const { data: updated, error: updateError } = await db
+    let issue = db
       .from('trips')
       .update({
         status: 'in_trip',
@@ -172,10 +176,17 @@ export async function issueKeys(
       .eq('id', parsed.data)
       .eq('status', trip.status)
       .eq('car_id', trip.car_id)
-      .eq('docs_ready_at', trip.docs_ready_at)
+      // Любая правка заявки, и смена «Минск / область» тоже, увеличивает
+      // docs_revision: выдаём ровно ту версию, которую рецепция видела.
       .eq('docs_revision', trip.docs_revision)
-      .eq('docs_recheck_required', false)
-      .is('keys_issued_at', null)
+      .eq('needs_documents', trip.needs_documents)
+      .is('keys_issued_at', null);
+
+    if (trip.needs_documents) {
+      issue = issue.eq('docs_ready_at', trip.docs_ready_at).eq('docs_recheck_required', false);
+    }
+
+    const { data: updated, error: updateError } = await issue
       .select('id')
       .returns<{ id: number }[]>();
 
@@ -214,6 +225,116 @@ export async function issueKeys(
     return { success: true, data: await listReceptionDay() };
   } catch (error) {
     return failure(error, 'Не удалось выдать ключи.');
+  }
+}
+
+/**
+ * «Принять» у поездки с водителем: рецепция вносит данные возврата и сразу
+ * принимает ключи (решение 10.12 — водители Telegram не используют).
+ *
+ * Данные вносит один человек: `submitReturn` пишет их, только если одометр
+ * ещё пуст. Если ключи после этого не приняты (например, остаток брони уже
+ * заняли), данные остаются, и «Принять» можно нажать ещё раз — уже без формы.
+ */
+export async function acceptTripWithReturn(
+  token: string,
+  tripId: number,
+  input: ReturnInput,
+): Promise<ActionResult<ReceptionDay>> {
+  try {
+    const employee = await requireRole(token, 'reception', 'aho');
+
+    const parsed = tripIdSchema.safeParse(tripId);
+    if (!parsed.success) {
+      return { success: false, error: parsed.error.issues[0].message };
+    }
+
+    const entered = await submitReturn(
+      parsed.data,
+      {
+        employeeId: employee.id,
+        isAho: employee.roles.includes('aho'),
+        isReception: employee.roles.includes('reception'),
+      },
+      input,
+    );
+
+    if (!entered.ok) {
+      return { success: false, error: entered.reason };
+    }
+
+    const accepted = await acceptKeys(parsed.data, employee.id);
+
+    revalidatePath('/reception');
+    revalidatePath('/');
+
+    if (!accepted.ok) {
+      return {
+        success: false,
+        error: `Данные возврата сохранены, но ключи не приняты: ${accepted.reason}`,
+      };
+    }
+
+    return { success: true, data: await listReceptionDay() };
+  } catch (error) {
+    return failure(error, 'Не удалось принять ключи.');
+  }
+}
+
+/** «Отменить выдачу»: ключи выдали не по той заявке или раньше времени. */
+export async function undoKeyIssue(
+  token: string,
+  tripId: number,
+): Promise<ActionResult<ReceptionDay>> {
+  try {
+    const employee = await requireRole(token, 'reception', 'aho');
+
+    const parsed = tripIdSchema.safeParse(tripId);
+    if (!parsed.success) {
+      return { success: false, error: parsed.error.issues[0].message };
+    }
+
+    const outcome = await undoIssue(parsed.data, employee.id);
+    if (!outcome.ok) {
+      return { success: false, error: outcome.reason };
+    }
+
+    revalidatePath('/reception');
+    revalidatePath('/');
+    revalidatePath(`/trips/${parsed.data}`);
+
+    return { success: true, data: await listReceptionDay() };
+  } catch (error) {
+    return failure(error, 'Не удалось отменить выдачу.');
+  }
+}
+
+/** «Отменить приём»: ключи приняли не у той поездки или по ошибке. */
+export async function undoKeyReturn(
+  token: string,
+  tripId: number,
+): Promise<ActionResult<ReceptionDay>> {
+  try {
+    const employee = await requireRole(token, 'reception', 'aho');
+
+    const parsed = tripIdSchema.safeParse(tripId);
+    if (!parsed.success) {
+      return { success: false, error: parsed.error.issues[0].message };
+    }
+
+    const outcome = await undoClose(parsed.data, employee.id);
+    if (!outcome.ok) {
+      return { success: false, error: outcome.reason };
+    }
+
+    revalidatePath('/reception');
+    revalidatePath('/');
+    revalidatePath('/cars');
+    revalidatePath(`/trips/${parsed.data}`);
+
+    return { success: true, data: await listReceptionDay() };
+  } catch (error) {
+    return failure(error, 'Не удалось отменить приём.');
   }
 }
 

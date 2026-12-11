@@ -21,6 +21,10 @@ interface CarRowProps {
   onEdit: () => void;
   onStartRepair: () => void;
   onFinishRepair: () => void;
+  /** Изменить срок идущего или запланированного ремонта. */
+  onChangeTerm: (repair: CarRepair) => void;
+  /** Прибавить пробег без поездки. */
+  onAddMileage: () => void;
   /** Убрать ремонт, который ещё не начался. */
   onCancelPlanned: (repairId: string) => void;
   /** Решение по замечанию: «Исправлено»/«Принято» либо «В ремонт». */
@@ -33,6 +37,8 @@ export function CarRow({
   onEdit,
   onStartRepair,
   onFinishRepair,
+  onChangeTerm,
+  onAddMileage,
   onCancelPlanned,
   onDecideRemark,
 }: CarRowProps) {
@@ -78,6 +84,14 @@ export function CarRow({
             </span>
             <button
               type="button"
+              onClick={() => onChangeTerm(planned)}
+              disabled={pending}
+              className="text-brand-text underline underline-offset-2 hover:no-underline"
+            >
+              изменить срок
+            </button>
+            <button
+              type="button"
               onClick={() => onCancelPlanned(planned.id)}
               disabled={pending}
               className="text-brand-text underline underline-offset-2 hover:no-underline"
@@ -88,25 +102,45 @@ export function CarRow({
         )}
       </div>
 
-      <div className="flex gap-2">
-        {car.inRepair ? (
-          <button
-            type="button"
-            onClick={onFinishRepair}
-            disabled={pending}
-            className={BUTTON_SECONDARY}
-          >
-            Исправлено
-          </button>
+      <div className="flex flex-wrap gap-2">
+        {car.inRepair && car.repair ? (
+          <>
+            <button
+              type="button"
+              onClick={onFinishRepair}
+              disabled={pending}
+              className={BUTTON_SECONDARY}
+            >
+              Из ремонта
+            </button>
+            <button
+              type="button"
+              onClick={() => car.repair && onChangeTerm(car.repair)}
+              disabled={pending}
+              className={BUTTON_SECONDARY}
+            >
+              Изменить срок
+            </button>
+          </>
         ) : (
-          <button
-            type="button"
-            onClick={onStartRepair}
-            disabled={pending}
-            className={BUTTON_SECONDARY}
-          >
-            В ремонт
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={onStartRepair}
+              disabled={pending}
+              className={BUTTON_SECONDARY}
+            >
+              В ремонт
+            </button>
+            <button
+              type="button"
+              onClick={onAddMileage}
+              disabled={pending}
+              className={BUTTON_SECONDARY}
+            >
+              Добавить пробег
+            </button>
+          </>
         )}
         <button type="button" onClick={onEdit} disabled={pending} className={BUTTON_SECONDARY}>
           Изменить

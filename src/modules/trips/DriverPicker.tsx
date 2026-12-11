@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, useTransition } from 'react';
 
 import { BUTTON_GHOST, BUTTON_PRIMARY, BUTTON_SECONDARY } from '@/components/controls';
 import { useTeamsAuth } from '@/components/TeamsAuth';
+import { DRIVER_TELEGRAM_ENABLED } from '@/config/app';
 
 import { loadDriversForTrip } from './actions';
 import { driverBlockerText } from './blockerText';
@@ -107,7 +108,7 @@ export function DriverPicker({
                 )}
                 {/* Без привязки Telegram запрос подтверждения до водителя не
                     дойдёт: бот не может написать первым. */}
-                {!driver.blocked && !driver.telegramLinked && (
+                {DRIVER_TELEGRAM_ENABLED && !driver.blocked && !driver.telegramLinked && (
                   <span className="block text-xs text-warn-fg">
                     Telegram не подключён — запрос подтверждения не дойдёт
                   </span>
@@ -126,8 +127,11 @@ export function DriverPicker({
       )}
 
       <p className="mt-3 text-xs text-fg-soft">
-        Новому водителю уйдёт запрос подтверждения и 15 минут на ответ. Прежнему — сообщение, что
-        ехать не нужно. Документы пойдут на повторную проверку.
+        {DRIVER_TELEGRAM_ENABLED
+          ? 'Новому водителю уйдёт запрос подтверждения и 15 минут на ответ. Прежнему — сообщение, ' +
+            'что ехать не нужно. Документы пойдут на повторную проверку.'
+          : 'Предупредите водителей по телефону: и нового, и прежнего. Документы пойдут на ' +
+            'повторную проверку.'}
       </p>
 
       <div className="mt-4 flex flex-wrap gap-2">

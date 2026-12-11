@@ -32,6 +32,7 @@ interface DocsStateRow {
   docs_ready_at: string | null;
   docs_recheck_required: boolean;
   docs_revision: number;
+  needs_documents: boolean;
   employees: { display_name: string } | null;
 }
 
@@ -57,7 +58,7 @@ export async function setDocsReady(
    */
   const { data: state, error: stateError } = await db
     .from('trips')
-    .select('docs_ready_at, docs_recheck_required, docs_revision, employees!trips_docs_ready_by_fkey(display_name)')
+    .select('docs_ready_at, docs_recheck_required, docs_revision, needs_documents, employees!trips_docs_ready_by_fkey(display_name)')
     .eq('id', tripId)
     .maybeSingle<DocsStateRow>();
 
@@ -67,6 +68,9 @@ export async function setDocsReady(
   }
 
   if (!state) return { ok: false, reason: 'Заявка не найдена.' };
+  if (!state.needs_documents) {
+    return { ok: false, settled: true, reason: 'Поездка по Минску — документы по ней не нужны.' };
+  }
   if (state.docs_revision !== docsRevision) {
     return { ok: false, stale: true, reason: 'Заявка изменилась. Откройте актуальную версию.' };
   }
@@ -95,6 +99,7 @@ export async function setDocsReady(
     })
     .eq('id', tripId)
     .eq('docs_revision', docsRevision)
+    .eq('needs_documents', true)
     .is('keys_issued_at', null)
     .in('status', ['booked', 'docs_ready'])
     .or('docs_ready_at.is.null,docs_recheck_required.is.true')
@@ -131,7 +136,7 @@ export async function setDocsReady(
   // финотдела: заменяем её итогом, иначе кнопку нажмут ещё раз.
   await retireTripCards(tripId, ['K3'], {
     title: 'Документы готовы',
-    note: 'Отметку уже поставили — автор получил сообщение забрать документы и ключи на рецепции.',
+    note: 'Отметку уже поставили — едущие получили сообщение забрать документы на рецепции.',
     throughDocsRevision: docsRevision,
   });
 

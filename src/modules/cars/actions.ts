@@ -293,63 +293,237 @@ export async function cancelPlannedRepair(
 }
 
 /**
- * Ремонт закончен: у открытого периода проставляется дата окончания.
- *
- * Дату сначала читаем, а потом пишем, из-за ограничения базы
- * `car_repairs_check`: `until` не может быть раньше `since`. Приложение
- * открывает ремонт только с сегодняшнего дня, но в базе встречается начало
- * в будущем — так заводят ремонт скриптом или правкой в таблице. Закрыть его
- * «сегодняшним» числом нельзя, и база отвечала отказом на английском.
- * Поэтому у такого ремонта день окончания равен дню начала: период в один
- * день, а не отказ, разбираться в котором пришлось бы АХО.
+ * Пробег без поездки вносится текущим показанием одометра; сколько
+ * прибавилось, считает функция базы под блокировкой машины. `null` — показание
+ * не меняли (снятие с ремонта, машина своим ходом не ездила).
  */
-export async function finishRepair(token: string, carId: string): Promise<ActionResult<Car[]>> {
+const mileageSchema = z.object({
+  odometerKm: z
+    .number({ error: 'Укажите показание одометра' })
+    .int('Только целое число километров')
+    .min(0, 'Не может быть отрицательным')
+    .max(10_000_000, 'Слишком большое значение')
+    .nullable(),
+  note: z.string().trim().max(200, 'Слишком длинное пояснение').optional(),
+});
+
+export type MileageInput = z.infer<typeof mileageSchema>;
+
+const MILEAGE_REFUSAL: Record<string, string> = {
+  bad_km: 'Проверьте показание: прибавка больше 100 000 км.',
+  not_found: 'Машина не найдена.',
+  no_odometer: 'У машины не указан одометр — сначала укажите его в «Изменить».',
+  car_in_trip: 'Машина сейчас в поездке. Пробег можно добавить после того, как её примут.',
+  unchanged: 'Показание совпадает с текущим — добавлять нечего.',
+};
+
+/**
+ * Записать новое показание и, если просили, снять машину с ремонта — одной
+ * функцией базы: одометр, показание и закрытие ремонта меняются вместе или никак.
+ */
+async function applyMileage(
+  carId: string,
+  employeeId: string,
+  input: MileageInput,
+  finishRepair: boolean,
+): Promise<ActionResult<Car[]>> {
+  const { data, error } = await getDb().rpc('add_car_mileage', {
+    p_car: carId,
+    p_actor: employeeId,
+    p_odometer_km: input.odometerKm,
+    p_note: input.note ?? '',
+    p_finish_repair: finishRepair,
+    p_today: toMinskDate(new Date()),
+  });
+
+  if (error) {
+    console.error('Пробег не записан', { carId, code: error.code });
+    return { success: false, error: 'Не получилось сохранить. Попробуйте ещё раз.' };
+  }
+
+  const result = data as { status?: string; odometer_km?: number } | null;
+  const status = result?.status;
+  if (status === 'below_current') {
+    // Показание меньше текущего — опечатка или одометр уже обновили, пока
+    // форма была открыта. Называем текущее значение, чтобы было с чем сверить.
+    const current = result?.odometer_km?.toLocaleString('ru-RU') ?? '—';
+    return {
+      success: false,
+      error: `Показание меньше текущего (${current} км). Проверьте цифры.`,
+    };
+  }
+  if (status !== 'ok') {
+    return { success: false, error: MILEAGE_REFUSAL[status ?? ''] ?? 'Не получилось сохранить.' };
+  }
+
+  revalidatePath('/cars');
+  revalidatePath('/calendar');
+  revalidatePath('/history');
+  return { success: true, data: await listCars() };
+}
+
+/**
+ * Ремонт закончен: у идущего периода проставляется сегодняшняя дата окончания,
+ * а если показание одометра указали — пробег в ремонт и обратно записывается.
+ *
+ * Если идущего ремонта нет — кнопку нажали дважды или его закрыл кто-то
+ * другой, — отказывать не за что: машина и так свободна, пробег записывается.
+ */
+export async function finishRepair(
+  token: string,
+  carId: string,
+  input: MileageInput = { odometerKm: null },
+): Promise<ActionResult<Car[]>> {
+  try {
+    const employee = await requireRole(token, 'aho');
+    if (!recordIdSchema.safeParse(carId).success) return { success: false, error: 'Непонятная машина.' };
+
+    const parsed = mileageSchema.safeParse(input);
+    if (!parsed.success) {
+      return { success: false, error: parsed.error.issues[0].message };
+    }
+
+    return await applyMileage(carId, employee.id, parsed.data, true);
+  } catch (error) {
+    return failure(error, 'Не удалось закрыть ремонт.');
+  }
+}
+
+/** «Добавить пробег»: машина ездила без поездки, например в ремонт и обратно. */
+export async function addCarMileage(
+  token: string,
+  carId: string,
+  input: MileageInput,
+): Promise<ActionResult<Car[]>> {
+  try {
+    const employee = await requireRole(token, 'aho');
+    if (!recordIdSchema.safeParse(carId).success) return { success: false, error: 'Непонятная машина.' };
+
+    const parsed = mileageSchema.safeParse(input);
+    if (!parsed.success) {
+      return { success: false, error: parsed.error.issues[0].message };
+    }
+    if (parsed.data.odometerKm === null) {
+      return { success: false, error: 'Укажите показание одометра.' };
+    }
+
+    return await applyMileage(carId, employee.id, parsed.data, false);
+  } catch (error) {
+    return failure(error, 'Не удалось добавить пробег.');
+  }
+}
+
+interface RepairRecord {
+  id: string;
+  car_id: string;
+  since: string;
+  until: string | null;
+}
+
+/**
+ * «Изменить срок» ремонта — из календаря и из справочника машин.
+ *
+ * У начавшегося ремонта меняется только окончание, и не раньше сегодняшнего
+ * дня: закончить ремонт сегодня — это «Из ремонта», а прошлое переписывать
+ * нельзя, по нему видно, что машина стояла. У будущего ремонта меняются обе
+ * даты. Брони, которые задел новый срок, получают К13, как при открытии.
+ */
+export async function changeRepairTerm(
+  token: string,
+  repairId: string,
+  input: RepairInput,
+): Promise<ActionResult<Car[]>> {
   try {
     await requireRole(token, 'aho');
-    if (!recordIdSchema.safeParse(carId).success) return { success: false, error: 'Непонятная машина.' };
+    if (!recordIdSchema.safeParse(repairId).success) return { success: false, error: 'Непонятный ремонт.' };
+
+    const parsed = repairSchema.safeParse(input);
+    if (!parsed.success) {
+      return { success: false, error: parsed.error.issues[0].message };
+    }
 
     const db = getDb();
     const today = toMinskDate(new Date());
 
-    // Закрывается ремонт, который идёт сегодня, — и с открытым сроком, и с
-    // назначенной датой окончания: снять машину с ремонта можно в любой день.
-    const { data: open, error: openError } = await db
+    const { data: repair, error: readError } = await db
       .from('car_repairs')
-      .select('id, since')
-      .eq('car_id', carId)
-      .lte('since', today)
-      .or(`until.is.null,until.gte.${today}`)
-      .order('since', { ascending: false })
-      .limit(1)
-      .maybeSingle<{ id: string; since: string }>();
+      .select('id, car_id, since, until')
+      .eq('id', repairId)
+      .maybeSingle<RepairRecord>();
 
-    if (openError) {
-      console.error('Не удалось прочитать запись о ремонте', { carId, code: openError.code });
-      return { success: false, error: 'Не удалось прочитать запись о ремонте. Попробуйте ещё раз.' };
+    if (readError || !repair) {
+      return { success: false, error: 'Ремонт не найден — возможно, его уже сняли.' };
+    }
+    if (repair.until !== null && repair.until < today) {
+      return { success: false, error: 'Этот ремонт уже закончился — менять его срок нельзя.' };
     }
 
-    // Открытого ремонта нет: кнопку нажали дважды или ремонт закрыл кто-то
-    // другой. Отказывать не за что — машина и так свободна.
-    if (!open) {
-      revalidatePath('/cars');
-      return { success: true, data: await listCars() };
+    const started = repair.since <= today;
+    const since = started ? repair.since : parsed.data.since;
+    const until = parsed.data.until;
+
+    if (!started && since < today) {
+      return { success: false, error: 'Начало ремонта не может быть в прошлом.' };
+    }
+    if (until !== null && until < today) {
+      return {
+        success: false,
+        error: 'Окончание не может быть в прошлом. Чтобы закончить ремонт сегодня, нажмите «Из ремонта».',
+      };
+    }
+    if (until !== null && until < since) {
+      return { success: false, error: 'Ремонт не может закончиться раньше, чем начался.' };
     }
 
-    const { error } = await db
+    // Другие ремонты этой машины на те же дни — как при открытии ремонта.
+    const { data: others, error: othersError } = await db
       .from('car_repairs')
-      .update({ until: open.since > today ? open.since : today })
-      .eq('id', open.id);
+      .select('since, until')
+      .eq('car_id', repair.car_id)
+      .neq('id', repairId)
+      .or(`until.is.null,until.gte.${since}`)
+      .returns<{ since: string; until: string | null }[]>();
+
+    if (othersError) {
+      return { success: false, error: 'Не удалось проверить ремонты. Попробуйте ещё раз.' };
+    }
+    if ((others ?? []).some((row) => until === null || row.since <= until)) {
+      return {
+        success: false,
+        error: 'На эти даты у машины уже записан другой ремонт. Сначала уберите его.',
+      };
+    }
+
+    // Запись с условием на прежний срок: два человека, поменявшие срок
+    // одновременно, не перепишут друг друга молча.
+    let update = db
+      .from('car_repairs')
+      .update({ since, until })
+      .eq('id', repairId)
+      .eq('since', repair.since);
+    update = repair.until === null ? update.is('until', null) : update.eq('until', repair.until);
+
+    const { data: saved, error } = await update.select('id').returns<{ id: string }[]>();
 
     if (error) {
-      console.error('Не удалось закрыть ремонт', { carId, code: error.code });
-      return { success: false, error: 'Не удалось закрыть ремонт. Попробуйте ещё раз.' };
+      if (error.code === '23505') {
+        return { success: false, error: 'У машины уже есть ремонт без срока — второй открыть нельзя.' };
+      }
+      console.error('Срок ремонта не сохранён', { repairId, code: error.code });
+      return { success: false, error: 'Не удалось сохранить срок. Попробуйте ещё раз.' };
     }
+    if ((saved ?? []).length === 0) {
+      return { success: false, error: 'Ремонт только что изменили. Обновите экран.' };
+    }
+
+    // Ключ К13 содержит срок: новый срок — новое сообщение, тот же — без повтора.
+    await warnAboutRepair(repair.car_id, since, until);
 
     revalidatePath('/cars');
     revalidatePath('/calendar');
     return { success: true, data: await listCars() };
   } catch (error) {
-    return failure(error, 'Не удалось закрыть ремонт.');
+    return failure(error, 'Не удалось изменить срок ремонта.');
   }
 }
 

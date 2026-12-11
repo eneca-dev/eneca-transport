@@ -189,7 +189,11 @@ async function notifyCorrection(
     affectedLater,
   );
 
-  const recipients = await listEmployeesByRole('aho');
+  // Исправивший знает, что исправил. Карточка ему нужна, только если после
+  // поездки есть ещё закрытые: тогда в ней напоминание проверить и их.
+  const recipients = (await listEmployeesByRole('aho')).filter(
+    (person) => person.id !== employeeId || affectedLater > 0,
+  );
 
   await Promise.all(
     recipients.map((person) =>

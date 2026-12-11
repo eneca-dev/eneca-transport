@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { DRIVER_TELEGRAM_ENABLED } from '@/config/app';
 import { getDb } from '@/config/supabase';
 import { RetryableNotificationError } from '@/lib/bots/deliveryError';
 import { NotInstalledError, sendCard } from '@/lib/bots/teamsSender';
@@ -47,6 +48,13 @@ const UNKNOWN_OUTCOME = 'Исход отправки неизвестен. Ав�
  * отправляли или отправляют.
  */
 export async function claim(entry: OutboxEntry): Promise<number | null> {
+  // Водители Telegram не используют (решение 10.12). Закрыто здесь, а не в
+  // каждом отправителе: ни одно Т-сообщение не уйдёт, какой бы путь к нему ни
+  // вёл. Ключ не занимается, чтобы при включении бота не мешать отправке.
+  if (entry.channel === 'telegram' && !DRIVER_TELEGRAM_ENABLED) {
+    return null;
+  }
+
   const { data, error } = await getDb()
     .from('notifications')
     .insert({
@@ -175,12 +183,12 @@ interface PendingNotification {
 async function retryStillRelevant(row: PendingNotification): Promise<boolean> {
   if (row.trip_id === null) return true;
   const { data: trip, error } = await getDb().from('trips')
-    .select('status, docs_revision, docs_ready_at, docs_recheck_required, updated_at, driver_id, driver_assigned_at, driver_confirmation')
+    .select('status, docs_revision, docs_ready_at, docs_recheck_required, needs_documents, updated_at, driver_id, driver_assigned_at, driver_confirmation')
     .eq('id', row.trip_id).maybeSingle();
   if (error) throw error;
   if (!trip) return false;
   if (row.template === 'K3') {
-    return trip.docs_revision === row.payload.docsRevision && ['booked', 'docs_ready'].includes(trip.status)
+    return trip.needs_documents && trip.docs_revision === row.payload.docsRevision && ['booked', 'docs_ready'].includes(trip.status)
       && (trip.docs_ready_at === null || trip.docs_recheck_required);
   }
   if (row.template === 'T1') {
@@ -192,6 +200,7 @@ async function retryStillRelevant(row: PendingNotification): Promise<boolean> {
 
 async function retryRecipientIsCurrent(row: PendingNotification): Promise<boolean> {
   const delivery = row.retry_delivery;
+  if (delivery.channel === 'telegram' && !DRIVER_TELEGRAM_ENABLED) return false;
   if (delivery.channel === 'teams') {
     const employee = await findEmployeeByOid(delivery.entraOid);
     if (!employee?.isActive || employee.id !== row.recipient_employee) return false;
@@ -201,6 +210,7 @@ async function retryRecipientIsCurrent(row: PendingNotification): Promise<boolea
       return employee.roles.includes('aho');
     }
     if (row.template === 'K15' && employee.roles.includes('aho')) return true;
+    if (row.template === 'K18') return employee.roles.includes('reception');
     if (row.template === 'K12' && (employee.roles.includes('finance') || employee.roles.includes('reception'))) return true;
     if (row.trip_id === null) return true;
 
@@ -211,7 +221,8 @@ async function retryRecipientIsCurrent(row: PendingNotification): Promise<boolea
       if (error) throw error;
       if (authored) return true;
     }
-    if (row.template !== 'K2' && row.template !== 'K12') return false;
+    // К4, К5 и К7 уходят едущим: участникам тоже (решение 10.12).
+    if (!['K2', 'K4', 'K5', 'K7', 'K12'].includes(row.template)) return false;
     const { data: member, error } = await db.from('trip_participants').select('employee_id')
       .eq('trip_id', row.trip_id).eq('employee_id', employee.id).maybeSingle();
     if (error) throw error;

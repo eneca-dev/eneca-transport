@@ -35,20 +35,28 @@ export function ReviewStep({
   const rows: { label: string; value: string }[] = [
     { label: 'Выезд', value: formatMoment(startsAt) },
     { label: 'Возврат', value: formatMoment(endsAt) },
-    { label: 'Маршрут', value: details.route },
     {
-      label: 'Участники',
-      value:
-        details.participants.length > 0
-          ? details.participants.map((person) => person.displayName).join(', ')
-          : 'только вы',
+      label: 'Куда',
+      value: details.needsDocuments === false ? 'по Минску, без документов' : 'в область, документы готовит финотдел',
+    },
+    { label: 'Маршрут', value: details.route },
+    ...(details.author
+      ? [{ label: 'Автор поездки', value: details.author.displayName }]
+      : []),
+    {
+      label: 'Едут',
+      value: [details.author?.displayName ?? 'вы', ...details.participants.map((p) => p.displayName)].join(', '),
     },
     { label: 'Договор', value: details.contract },
     { label: 'Цель', value: details.purpose },
     { label: 'Машина', value: car ? `${car.model} ${car.plate}` : '—' },
     {
       label: 'Водитель',
-      value: details.needsDriver ? (driver?.fullName ?? '—') : 'без водителя, поеду сам',
+      value: details.needsDriver
+        ? (driver?.fullName ?? '—')
+        : details.author
+          ? `без водителя, за рулём ${details.author.displayName}`
+          : 'без водителя, поеду сам',
     },
   ];
 

@@ -7,6 +7,7 @@ import { listEmployeesByRole } from '@/modules/employees/queries';
 import { DOCUMENT_AFFECTING, describeChange } from '@/modules/trips/changeLog';
 import { deliverOnce, skipDelivery } from '@/modules/notifications/outbox';
 import { retireTripCards } from '@/modules/notifications/retire';
+import { loadTripPeople, travelersOf } from '@/modules/trips/travelers';
 
 import type { TripCardData } from '@/lib/bots/cards';
 
@@ -30,6 +31,8 @@ interface TripRow {
   docs_recheck_required: boolean;
   docs_revision: number;
   status: string;
+  needs_documents: boolean;
+  author_travels: boolean;
   cars: { plate: string; model: string } | null;
   drivers: { full_name: string } | null;
   employees: { entra_oid: string; display_name: string } | null;
@@ -41,7 +44,7 @@ interface ParticipantRow {
 
 const TRIP_SELECT =
   'id, starts_at, ends_at, route, contract, purpose, author_id, docs_ready_at, ' +
-  'docs_recheck_required, docs_revision, status, ' +
+  'docs_recheck_required, docs_revision, status, needs_documents, author_travels, ' +
   'cars(plate, model), drivers(full_name), ' +
   'employees!trips_author_id_fkey(entra_oid, display_name)';
 
@@ -78,6 +81,8 @@ async function loadTrip(tripId: number): Promise<{ trip: TripRow; data: TripCard
       driverLabel: trip.drivers?.full_name ?? null,
       authorName: trip.employees?.display_name ?? '—',
       participantNames: (participants ?? []).map((row) => row.employees?.display_name ?? '—'),
+      needsDocuments: trip.needs_documents,
+      authorTravels: trip.author_travels,
     },
   };
 }
@@ -98,6 +103,17 @@ export async function notifyFinanceNewRequest(
   }
 
   const { docs_revision: docsRevision, docs_ready_at, docs_recheck_required, status } = loaded.trip;
+
+  // Поездка по Минску идёт без документов. Если её перевели из области,
+  // карточки финотдела с кнопкой «Документы готовы» заменяются итогом.
+  if (!loaded.trip.needs_documents) {
+    await retireTripCards(tripId, ['K3'], {
+      title: 'Документы не нужны',
+      note: 'Поездку перевели на «по Минску»: она идёт без документов финотдела.',
+    });
+    return;
+  }
+
   if (!['booked', 'docs_ready'].includes(status) || (docs_ready_at && !docs_recheck_required)) return;
 
   const outdated = {
@@ -110,8 +126,10 @@ export async function notifyFinanceNewRequest(
   }
 
   const recipients = await listEmployeesByRole('finance');
-  const changes = loaded.trip.docs_recheck_required ? await loadChanges(tripId) : [];
-  const card = cardK3(loaded.data, docsRevision, docs_recheck_required, changes);
+  // Изменение до отметки «готовы» — не «новая заявка»: финотдел её уже видел.
+  const state = docs_recheck_required ? 'recheck' : kind === 'recheck' ? 'changed' : 'new';
+  const changes = state === 'new' ? [] : await loadChanges(tripId);
+  const card = cardK3(loaded.data, docsRevision, state, changes);
 
   if (recipients.length === 0) {
     await skipDelivery(
@@ -200,26 +218,31 @@ async function loadChanges(tripId: number): Promise<string[]> {
     .filter((line): line is string => line !== null);
 }
 
-/** К4: сообщить автору, что документы готовы. */
+/** К4: сообщить едущим, что документы готовы (решение 10.12). */
 export async function notifyDocsReady(tripId: number, docsRevision: number): Promise<void> {
-  const loaded = await loadTrip(tripId);
+  const [loaded, people] = await Promise.all([loadTrip(tripId), loadTripPeople(tripId)]);
 
-  if (!loaded?.trip.employees || loaded.trip.docs_revision !== docsRevision || loaded.trip.docs_recheck_required) {
+  if (!loaded || !people || loaded.trip.docs_revision !== docsRevision || loaded.trip.docs_recheck_required) {
     return;
   }
 
-  const author = loaded.trip.employees;
+  const card = cardK4(loaded.data);
+  const readyAt = loaded.trip.docs_ready_at ?? 'unknown';
 
-  await deliverOnce(
-    {
-      template: 'K4',
-      channel: 'teams',
-      tripId,
-      recipient: { employeeId: loaded.trip.author_id },
-      // В ключ входит момент готовности: повторная подготовка после изменения
-      // заявки сообщит снова, а двойное нажатие на ту же кнопку — нет.
-      dedupeKey: `K4:trip:${tripId}:${loaded.trip.docs_ready_at ?? 'unknown'}`,
-    },
-    () => sendCard(loaded.trip.author_id, author.entra_oid, cardK4(loaded.data)),
+  await Promise.all(
+    travelersOf(people).map((person) =>
+      deliverOnce(
+        {
+          template: 'K4',
+          channel: 'teams',
+          tripId,
+          recipient: { employeeId: person.id },
+          // В ключ входит момент готовности: повторная подготовка после изменения
+          // заявки сообщит снова, а двойное нажатие на ту же кнопку — нет.
+          dedupeKey: `K4:trip:${tripId}:${readyAt}:employee:${person.id}`,
+        },
+        () => sendCard(person.id, person.entraOid, card),
+      ),
+    ),
   );
 }

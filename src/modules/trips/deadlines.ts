@@ -1,13 +1,17 @@
 import 'server-only';
 
-import { DRIVER_CONFIRMATION_MINUTES, RETURN_REPEAT_HOURS } from '@/config/app';
+import {
+  DRIVER_CONFIRMATION_MINUTES,
+  DRIVER_TELEGRAM_ENABLED,
+  RETURN_REPEAT_HOURS,
+} from '@/config/app';
 import { getDb } from '@/config/supabase';
 
 import { noDriverAskUntil } from './askWindow';
 import { isMinskWorkingTime } from './booking';
 import { notifyAuthorNoDriver, notifyDriverTimeout } from './notifyDriver';
 import { notifyDriverReturnDue } from './notifyDriverReturn';
-import { notifyReturnDue } from './notifyReturnDue';
+import { notifyReceptionReturnDue, notifyReturnDue } from './notifyReturnDue';
 import { runReminders } from './reminders';
 
 import type { RemindersResult } from './reminders';
@@ -235,11 +239,13 @@ async function askAuthorsToReturn(): Promise<number> {
 }
 
 /**
- * Плановое время возврата у поездки С водителем: начинаем разговор в Telegram.
+ * Плановое время возврата у поездки С водителем.
  *
- * Отдельно от поездок без водителя, потому что получатель другой и канал
- * другой. Условие одно: показания одометра ещё нет. Рабочее время, как и у
- * К8, не проверяется.
+ * С Telegram начинаем разговор с водителем (Т5). Без него (решение 10.12)
+ * данные за водителя вносит рецепция, и просьба уходит ей — К18.
+ *
+ * Отдельно от поездок без водителя, потому что получатель другой. Условие
+ * одно: показания одометра ещё нет. Рабочее время, как и у К8, не проверяется.
  */
 async function askDriversToReturn(): Promise<number> {
   const now = Date.now();
@@ -261,15 +267,17 @@ async function askDriversToReturn(): Promise<number> {
 
   const trips = data ?? [];
 
+  const ask = DRIVER_TELEGRAM_ENABLED ? notifyDriverReturnDue : notifyReceptionReturnDue;
+
   for (const trip of trips) {
     try {
-      await notifyDriverReturnDue(trip.id);
+      await ask(trip.id);
 
       if (isRepeatDue(trip.ends_at, now)) {
-        await notifyDriverReturnDue(trip.id, true);
+        await ask(trip.id, true);
       }
     } catch (notifyError) {
-      console.error(`Поездка #${trip.id}: Т5 не ушла`, notifyError);
+      console.error(`Поездка #${trip.id}: просьба о возврате не ушла`, notifyError);
     }
   }
 
@@ -280,8 +288,9 @@ async function askDriversToReturn(): Promise<number> {
 export async function runDeadlines(): Promise<TickResult> {
   // Сначала сроки подтверждения: поездка, у которой только что вышли 15 минут,
   // должна успеть получить статус до проверки «нет подтверждённого водителя».
-  const driverTimeouts = await expireDriverConfirmations();
-  const tripsWithoutDriver = await askAuthorsWithoutDriver();
+  // Без Telegram подтверждения нет вовсе, и обе проверки не нужны.
+  const driverTimeouts = DRIVER_TELEGRAM_ENABLED ? await expireDriverConfirmations() : 0;
+  const tripsWithoutDriver = DRIVER_TELEGRAM_ENABLED ? await askAuthorsWithoutDriver() : 0;
   const returnsDue = await askAuthorsToReturn();
   const driverReturnsDue = await askDriversToReturn();
   const reminders = await runReminders();

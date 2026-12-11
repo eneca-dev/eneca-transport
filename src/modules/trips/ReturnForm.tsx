@@ -24,6 +24,11 @@ interface ReturnFormProps {
   pending: boolean;
   onSubmit: (input: ReturnFormInput) => void;
   onCancel: () => void;
+  /**
+   * Подписи для рецепции: она вносит данные за водителя и тем же нажатием
+   * принимает ключи, поэтому «Отправить» и совет сдать ключи ей не подходят.
+   */
+  labels?: { title: string; submit: string; hint: string };
 }
 
 /**
@@ -39,6 +44,7 @@ export function ReturnForm({
   pending,
   onSubmit,
   onCancel,
+  labels,
 }: ReturnFormProps) {
   const correcting = current?.odometerKm != null;
 
@@ -71,7 +77,7 @@ export function ReturnForm({
   return (
     <form onSubmit={handleSubmit} className="rounded-lg border border-line bg-surface-soft p-4">
       <p className="mb-3 text-sm font-medium">
-        {correcting ? 'Исправить показание' : 'Оформить возврат'}
+        {labels?.title ?? (correcting ? 'Исправить показание' : 'Оформить возврат')}
       </p>
 
       {correcting && (
@@ -179,17 +185,21 @@ export function ReturnForm({
 
       <div className="mt-4 flex gap-2">
         <button type="submit" disabled={pending} className={BUTTON_PRIMARY}>
-          {correcting ? 'Сохранить' : 'Отправить'}
+          {labels?.submit ?? (correcting ? 'Сохранить' : 'Отправить')}
         </button>
         <button type="button" onClick={onCancel} disabled={pending} className={BUTTON_GHOST}>
           Отмена
         </button>
       </div>
 
-      {!correcting && (
-        <p className="mt-3 text-xs text-fg-soft">
-          После отправки сдайте ключи на рецепции — поездка закроется, когда их примут.
-        </p>
+      {labels ? (
+        <p className="mt-3 text-xs text-fg-soft">{labels.hint}</p>
+      ) : (
+        !correcting && (
+          <p className="mt-3 text-xs text-fg-soft">
+            После отправки сдайте ключи на рецепции — поездка закроется, когда их примут.
+          </p>
+        )
       )}
     </form>
   );

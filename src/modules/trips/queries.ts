@@ -1,6 +1,19 @@
 import 'server-only';
 
+import { DRIVER_TELEGRAM_ENABLED } from '@/config/app';
 import { getDb } from '@/config/supabase';
+
+/**
+ * Записи журнала о подтверждении водителем. Без Telegram подтверждения нет
+ * (решение 10.12), и прежние записи о нём в журнале только путают: «водитель
+ * не подтвердил» читается как проблема, которой нет.
+ */
+const CONFIRMATION_EVENTS = new Set([
+  'driver_confirmed',
+  'driver_declined',
+  'driver_timeout',
+  'driver_confirmed_by_aho',
+]);
 
 export type TripStatus = 'draft' | 'booked' | 'docs_ready' | 'in_trip' | 'closed' | 'cancelled';
 
@@ -33,6 +46,10 @@ export interface TripListItem {
   distanceKm: number | null;
   docsReadyAt: string | null;
   docsRecheckRequired: boolean;
+  /** В область — с документами финотдела; по Минску — без них. */
+  needsDocuments: boolean;
+  /** Автор едет сам. Нет — оформил поездку для других. */
+  authorTravels: boolean;
   keysIssuedAt: string | null;
   /** Нужен состоянию поездки: показание передано, но ключи не приняты. */
   odometerEndKm: number | null;
@@ -83,6 +100,8 @@ interface TripRow {
   distance_km: number | null;
   docs_ready_at: string | null;
   docs_recheck_required: boolean;
+  needs_documents: boolean;
+  author_travels: boolean;
   keys_issued_at: string | null;
   keys_returned_at: string | null;
   odometer_start_km: number | null;
@@ -101,7 +120,7 @@ interface TripRow {
 // автора, и на тех, кто выдал ключи, принял их и отменил поездку.
 const TRIP_SELECT =
   'id, status, author_id, car_id, starts_at, ends_at, route, contract, purpose, needs_driver, ' +
-  'driver_confirmation, distance_km, docs_ready_at, docs_recheck_required, ' +
+  'driver_confirmation, distance_km, docs_ready_at, docs_recheck_required, needs_documents, author_travels, ' +
   'keys_issued_at, keys_returned_at, odometer_start_km, odometer_end_km, ' +
   'condition_ok, return_note, fuel_liters, fuel_place, cancelled_at, ' +
   'cars(plate, model), drivers(full_name), employees!trips_author_id_fkey(display_name)';
@@ -122,6 +141,8 @@ function toListItem(row: TripRow, viewerId: string): TripListItem {
     distanceKm: row.distance_km,
     docsReadyAt: row.docs_ready_at,
     docsRecheckRequired: row.docs_recheck_required,
+    needsDocuments: row.needs_documents,
+    authorTravels: row.author_travels,
     keysIssuedAt: row.keys_issued_at,
     odometerEndKm: row.odometer_end_km,
     isAuthor: row.author_id === viewerId,
@@ -262,13 +283,15 @@ export async function getTripCard(tripId: number, viewerId: string): Promise<Tri
     fuelLiters: trip.fuel_liters,
     fuelPlace: trip.fuel_place,
     cancelledAt: trip.cancelled_at,
-    events: (events ?? []).map((row) => ({
-      id: row.id,
-      kind: row.kind,
-      createdAt: row.created_at,
-      actorName: row.employees?.display_name ?? row.drivers?.full_name ?? null,
-      payload: row.payload,
-    })),
+    events: (events ?? [])
+      .filter((row) => DRIVER_TELEGRAM_ENABLED || !CONFIRMATION_EVENTS.has(row.kind))
+      .map((row) => ({
+        id: row.id,
+        kind: row.kind,
+        createdAt: row.created_at,
+        actorName: row.employees?.display_name ?? row.drivers?.full_name ?? null,
+        payload: row.payload,
+      })),
   };
 }
 

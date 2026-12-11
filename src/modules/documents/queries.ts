@@ -20,6 +20,8 @@ export interface DocumentQueueItem {
   purpose: string;
   authorName: string;
   participantNames: string[];
+  /** Автор едет сам. Нет — он только оформил поездку для других. */
+  authorTravels: boolean;
   carLabel: string | null;
   driverName: string | null;
   /** Заявка уже была готова и изменилась — повторная проверка. */
@@ -43,6 +45,7 @@ interface QueueRow {
   docs_ready_at: string | null;
   docs_recheck_required: boolean;
   docs_revision: number;
+  author_travels: boolean;
   cars: { plate: string; model: string } | null;
   drivers: { full_name: string } | null;
   employees: { display_name: string } | null;
@@ -54,7 +57,7 @@ interface ParticipantRow {
 }
 
 const QUEUE_SELECT =
-  'id, starts_at, ends_at, route, contract, purpose, docs_ready_at, docs_recheck_required, docs_revision, ' +
+  'id, starts_at, ends_at, route, contract, purpose, docs_ready_at, docs_recheck_required, docs_revision, author_travels, ' +
   'cars(plate, model), drivers(full_name), employees!trips_author_id_fkey(display_name)';
 
 export async function listDocumentQueue(): Promise<DocumentQueueItem[]> {
@@ -66,6 +69,8 @@ export async function listDocumentQueue(): Promise<DocumentQueueItem[]> {
     .from('trips')
     .select(QUEUE_SELECT)
     .in('status', ['booked', 'docs_ready', 'in_trip'])
+    // Поездки по Минску идут без документов и финотдела не ждут.
+    .eq('needs_documents', true)
     .or('docs_ready_at.is.null,docs_recheck_required.is.true')
     .order('starts_at')
     .returns<QueueRow[]>();
@@ -111,6 +116,7 @@ export async function listDocumentQueue(): Promise<DocumentQueueItem[]> {
     purpose: row.purpose,
     authorName: row.employees?.display_name ?? '—',
     participantNames: byTrip.get(row.id) ?? [],
+    authorTravels: row.author_travels,
     carLabel: row.cars ? `${row.cars.model} ${row.cars.plate}` : null,
     driverName: row.drivers?.full_name ?? null,
     recheck: row.docs_recheck_required,

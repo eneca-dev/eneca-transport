@@ -3,6 +3,7 @@ import 'server-only';
 import { z } from 'zod';
 
 import { cardCancelConfirm, cardOutdatedDocs } from '@/lib/bots/cards';
+import { DRIVER_TELEGRAM_ENABLED } from '@/config/app';
 import { getDb } from '@/config/supabase';
 import { decideRemark } from '@/modules/cars/remarks';
 import { notifyFinanceNewRequest } from '@/modules/documents/notify';
@@ -193,7 +194,8 @@ async function submitReturnFromCard(
 
   const outcome = await submitReturn(
     tripId,
-    { employeeId, isAho },
+    // К8 приходит автору поездки без водителя: данные рецепции её не касаются.
+    { employeeId, isAho, isReception: false },
     {
       odometerKm,
       conditionOk: condition !== 'remark',
@@ -386,9 +388,11 @@ export async function handleCardAction(
       const outcome = await assignDriver(trip.id, employee.id, driverId as string);
       return outcome.ok
         ? {
-            message:
-              'Водитель назначен. Ему ушёл запрос подтверждения на 15 минут, ' +
-              'финотдел проверит документы заново.',
+            message: DRIVER_TELEGRAM_ENABLED
+              ? 'Водитель назначен. Ему ушёл запрос подтверждения на 15 минут, ' +
+                'финотдел проверит документы заново.'
+              : 'Водитель назначен — предупредите его по телефону. ' +
+                'Финотдел проверит документы заново.',
             done: true,
           }
         : { message: outcome.reason, done: false };

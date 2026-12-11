@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { DRIVER_TELEGRAM_ENABLED } from '@/config/app';
 import { serverEnv } from '@/config/env';
 import { secretMatches } from '@/lib/jobs/auth';
 import { sendTelegramMessage } from '@/lib/bots/telegram';
@@ -48,6 +49,15 @@ export async function POST(request: Request) {
   const parsed = updateSchema.safeParse(body);
   if (!parsed.success) return new Response(null, { status: 400 });
   const update = parsed.data;
+
+  // Водители Telegram не используют (решение 10.12): данные возврата вносит
+  // рецепция, подтверждений нет. Бот молчит и ничего не меняет — иначе
+  // водитель с привязанным ботом перезаписал бы данные рецепции или
+  // «отказался» от поездки, о которой договорились по телефону. 200, а не
+  // ошибка: на ошибку Telegram повторяет доставку.
+  if (!DRIVER_TELEGRAM_ENABLED) {
+    return new Response(null, { status: 200 });
+  }
 
   try {
     const callback = update.callback_query;

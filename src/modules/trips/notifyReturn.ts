@@ -91,8 +91,12 @@ async function toAho(
   tripId: number,
   dedupeSuffix: string,
   card: unknown,
+  /** Кому не слать: сам ввёл и уже видел отказ на экране. */
+  exceptEmployeeId?: string,
 ): Promise<void> {
-  const recipients = await listEmployeesByRole('aho');
+  const recipients = (await listEmployeesByRole('aho')).filter(
+    (person) => person.id !== exceptEmployeeId,
+  );
 
   await Promise.all(
     recipients.map((person) =>
@@ -131,11 +135,17 @@ export async function notifyAhoOdometerTooLow(
     tripId,
     `low:${enteredKm}`,
     cardK11(loaded.data, who, loaded.trip.odometer_start_km ?? 0, enteredKm),
+    'employeeId' in actor ? actor.employeeId : undefined,
   );
 }
 
-/** К10: замечание или примечание при возврате. */
-export async function notifyAhoRemark(tripId: number): Promise<void> {
+/**
+ * К10: замечание или примечание при возврате.
+ *
+ * «Написал» — тот, кто вносил данные: за поездку с водителем их вносит
+ * рецепция, и имя водителя здесь было бы неправдой.
+ */
+export async function notifyAhoRemark(tripId: number, actor: ReturnActor): Promise<void> {
   const loaded = await loadTrip(tripId);
 
   if (!loaded) {
@@ -144,7 +154,7 @@ export async function notifyAhoRemark(tripId: number): Promise<void> {
 
   const isRemark = loaded.trip.condition_ok === false;
   const text = loaded.trip.return_note ?? (isRemark ? 'без описания' : '');
-  const who = loaded.trip.drivers?.full_name ?? loaded.data.authorName;
+  const who = await actorName(actor);
 
   await toAho(
     'K10',

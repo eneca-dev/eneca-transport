@@ -9,6 +9,7 @@ import { listEmployeesByRole } from '@/modules/employees/queries';
 import { deliverOnce } from '@/modules/notifications/outbox';
 import { minskHour } from '@/modules/trips/booking';
 import { tripLabelFrom } from '@/modules/trips/tripLabel';
+import { loadTripPeople } from '@/modules/trips/travelers';
 
 import { listReceptionDay } from './queries';
 
@@ -39,22 +40,20 @@ const SELECT =
 /**
  * К7: ключи выданы.
  *
- * Отправляется автору, даже если за рулём водитель: отвечает за машину и за
- * срок возврата всё равно автор заявки.
+ * Автору — всегда и со сроком возврата: за возврат отвечает он, даже если сам
+ * не поехал (решение 10.12). Участникам — без срока и одометра: возврат не их
+ * забота.
  */
 export async function notifyKeysIssued(tripId: number): Promise<void> {
-  const { data: trip, error } = await getDb()
-    .from('trips')
-    .select(SELECT)
-    .eq('id', tripId)
-    .maybeSingle<TripRow>();
+  const [{ data: trip, error }, people] = await Promise.all([
+    getDb().from('trips').select(SELECT).eq('id', tripId).maybeSingle<TripRow>(),
+    loadTripPeople(tripId),
+  ]);
 
-  if (error || !trip?.employees) {
+  if (error || !trip || !people) {
     console.error(`Поездка #${tripId}: не удалось собрать данные для К7`, error);
     return;
   }
-
-  const author = trip.employees;
 
   const data: TripCardData = {
     id: trip.id,
@@ -65,24 +64,35 @@ export async function notifyKeysIssued(tripId: number): Promise<void> {
     purpose: trip.purpose,
     carLabel: trip.cars ? `${trip.cars.model} ${trip.cars.plate}` : null,
     driverLabel: trip.drivers?.full_name ?? null,
-    authorName: author.display_name,
-    participantNames: [],
+    authorName: trip.employees?.display_name ?? '—',
+    participantNames: people.participants.map((person) => person.displayName),
+    authorTravels: people.authorTravels,
   };
+  const returnBy = formatMoment(new Date(trip.ends_at));
+  const odometerStart = trip.odometer_start_km ?? 0;
+  const authorCard = cardK7(data, returnBy, odometerStart, true);
+  const participantCard = cardK7(data, returnBy, odometerStart, false);
 
-  await deliverOnce(
-    {
-      template: 'K7',
-      channel: 'teams',
-      tripId,
-      recipient: { employeeId: trip.author_id },
-      dedupeKey: `K7:trip:${tripId}`,
-    },
-    () =>
-      sendCard(
-        trip.author_id,
-        author.entra_oid,
-        cardK7(data, formatMoment(new Date(trip.ends_at)), trip.odometer_start_km ?? 0),
+  const recipients = [
+    ...(people.author ? [{ person: people.author, card: authorCard }] : []),
+    ...people.participants
+      .filter((person) => person.id !== people.author?.id)
+      .map((person) => ({ person, card: participantCard })),
+  ];
+
+  await Promise.all(
+    recipients.map(({ person, card }) =>
+      deliverOnce(
+        {
+          template: 'K7',
+          channel: 'teams',
+          tripId,
+          recipient: { employeeId: person.id },
+          dedupeKey: `K7:trip:${tripId}:employee:${person.id}`,
+        },
+        () => sendCard(person.id, person.entraOid, card),
       ),
+    ),
   );
 }
 

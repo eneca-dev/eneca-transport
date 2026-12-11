@@ -423,7 +423,7 @@ export async function acceptNote(driverId: string, note: string, expectedTripId?
 
   // К10 уходит и на замечание, и на примечание: АХО решает, что делать.
   if (trip.condition_ok === false || trimmed) {
-    await notifyAhoRemark(trip.id);
+    await notifyAhoRemark(trip.id, { driverId });
   }
 
   return { text: messageT5Done(Boolean(trimmed)) };

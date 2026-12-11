@@ -89,8 +89,9 @@ function fromList(trip: TripListItem): AttentionTrip {
     status: trip.status,
     needsDriver: trip.needsDriver,
     driverConfirmation: trip.driverConfirmation,
-    docsReady: trip.docsReadyAt !== null && !trip.docsRecheckRequired,
-    docsRecheck: trip.docsRecheckRequired,
+    // По Минску документы не нужны: для внимания это то же, что «готовы».
+    docsReady: !trip.needsDocuments || (trip.docsReadyAt !== null && !trip.docsRecheckRequired),
+    docsRecheck: trip.needsDocuments && trip.docsRecheckRequired,
     keysIssued: trip.keysIssuedAt !== null,
     odometerEndKm: trip.odometerEndKm,
   };

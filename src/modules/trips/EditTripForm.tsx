@@ -38,6 +38,7 @@ export function EditTripForm({ trip, pending, onSubmit, onCancel }: EditTripForm
       jobTitle: null,
     })),
   );
+  const [needsDocuments, setNeedsDocuments] = useState(trip.needsDocuments);
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -46,6 +47,7 @@ export function EditTripForm({ trip, pending, onSubmit, onCancel }: EditTripForm
       contract,
       purpose,
       participantIds: participants.map((person) => person.id),
+      needsDocuments,
     });
   }
 
@@ -64,6 +66,32 @@ export function EditTripForm({ trip, pending, onSubmit, onCancel }: EditTripForm
           autoFocus
         />
       </label>
+
+      <fieldset className="mt-3">
+        <legend className={label}>Куда</legend>
+        <div className="flex flex-wrap gap-4">
+          <label className="flex items-center gap-1.5 text-sm">
+            <input
+              type="radio"
+              name="editNeedsDocuments"
+              checked={!needsDocuments}
+              onChange={() => setNeedsDocuments(false)}
+              className="accent-brand"
+            />
+            по Минску, без документов
+          </label>
+          <label className="flex items-center gap-1.5 text-sm">
+            <input
+              type="radio"
+              name="editNeedsDocuments"
+              checked={needsDocuments}
+              onChange={() => setNeedsDocuments(true)}
+              className="accent-brand"
+            />
+            в область, документы готовит финотдел
+          </label>
+        </div>
+      </fieldset>
 
       <div className="mt-3">
         <span className={label}>Участники</span>
@@ -90,7 +118,11 @@ export function EditTripForm({ trip, pending, onSubmit, onCancel }: EditTripForm
       </div>
 
       <ul className="mt-3 list-inside list-disc text-xs text-fg-soft">
-        <li>Документы уйдут на повторную проверку в финотдел.</li>
+        <li>
+          {needsDocuments
+            ? 'Документы уйдут на повторную проверку в финотдел.'
+            : 'По Минску документы не нужны: заявка уйдёт из очереди финотдела.'}
+        </li>
         <li>Автор, участники, рецепция и финотдел получат уведомление с тем, что изменилось.</li>
         <li>Даты меняются кнопкой «Перенести», машина — «Сменить машину».</li>
       </ul>

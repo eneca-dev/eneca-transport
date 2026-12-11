@@ -36,12 +36,18 @@ function emptyDetails(): TripDetails {
     purpose: '',
     participants: [],
     needsDriver: false,
+    needsDocuments: null,
+    author: null,
   };
 }
 
 export function NewTripScreen() {
-  const { getToken } = useTeamsAuth();
+  const { employee, getToken } = useTeamsAuth();
   const router = useRouter();
+  // Выбрать другого автора могут только АХО и рецепция — им это нужно,
+  // когда бронируют машину по чужой просьбе. Сервер проверяет роль заново
+  // в createTrip, эта проверка только скрывает поле от остальных.
+  const canAssignAuthor = employee.roles.includes('aho') || employee.roles.includes('reception');
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [details, setDetails] = useState<TripDetails>(emptyDetails);
@@ -56,6 +62,10 @@ export function NewTripScreen() {
 
   /** Шаг 1 → 2: занятость спрашиваем у сервера, в браузере её знать неоткуда. */
   function goToOptions() {
+    if (details.needsDocuments === null) {
+      setError('Выберите, куда поездка: по Минску или в область.');
+      return;
+    }
     if (!details.route.trim()) {
       setError('Укажите маршрут.');
       return;
@@ -103,6 +113,12 @@ export function NewTripScreen() {
       setError('Выберите машину.');
       return;
     }
+    const needsDocuments = details.needsDocuments;
+    if (needsDocuments === null) {
+      setError('Выберите, куда поездка: по Минску или в область.');
+      setStep(1);
+      return;
+    }
 
     startTransition(async () => {
       try {
@@ -116,6 +132,8 @@ export function NewTripScreen() {
           purpose: details.purpose,
           participantIds: details.participants.map((person) => person.id),
           needsDriver: details.needsDriver,
+          needsDocuments,
+          authorId: details.author?.id ?? null,
           carId,
           driverId: details.needsDriver ? driverId : null,
         });
@@ -167,6 +185,7 @@ export function NewTripScreen() {
           <TripDetailsStep
             value={details}
             pending={pending}
+            canAssignAuthor={canAssignAuthor}
             onChange={setDetails}
             onNext={goToOptions}
           />

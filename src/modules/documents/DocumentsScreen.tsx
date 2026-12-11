@@ -113,7 +113,9 @@ export function DocumentsScreen({ requestedTrip }: { requestedTrip: number | nul
 
                 <p className="mt-0.5 text-sm text-fg-soft">
                   {formatPeriod(new Date(trip.startsAt), new Date(trip.endsAt))} ·{' '}
-                  {[trip.authorName, ...trip.participantNames].join(', ')}
+                  {trip.authorTravels
+                    ? [trip.authorName, ...trip.participantNames].join(', ')
+                    : `едут: ${trip.participantNames.join(', ')} · оформил ${trip.authorName}`}
                 </p>
                 <p className="mt-0.5 text-sm text-fg-soft">
                   {trip.carLabel ?? 'машина не выбрана'} ·{' '}

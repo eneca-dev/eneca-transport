@@ -3,6 +3,7 @@ import 'server-only';
 import { cardK12, cardK13 } from '@/lib/bots/cards';
 import { sendCard } from '@/lib/bots/teamsSender';
 import { sendTelegramMessage } from '@/lib/bots/telegram';
+import { DRIVER_TELEGRAM_ENABLED } from '@/config/app';
 import { messageT4 } from '@/lib/bots/telegramMessages';
 import { getDb } from '@/config/supabase';
 import { listEmployeesByRole } from '@/modules/employees/queries';
@@ -34,6 +35,8 @@ interface TripRow {
   car_id: string | null;
   driver_id: string | null;
   docs_recheck_required: boolean;
+  needs_documents: boolean;
+  author_travels: boolean;
   cars: { plate: string; model: string } | null;
   drivers: { full_name: string; telegram_chat_id: number | null } | null;
   employees: { entra_oid: string; display_name: string } | null;
@@ -46,7 +49,7 @@ interface ParticipantRow {
 
 const SELECT =
   'id, starts_at, ends_at, route, contract, purpose, author_id, car_id, driver_id, ' +
-  'docs_recheck_required, cars(plate, model), drivers(full_name, telegram_chat_id), ' +
+  'docs_recheck_required, needs_documents, author_travels, cars(plate, model), drivers(full_name, telegram_chat_id), ' +
   'employees!trips_author_id_fkey(entra_oid, display_name)';
 
 async function loadTrip(tripId: number): Promise<TripRow | null> {
@@ -75,6 +78,8 @@ function toCardData(trip: TripRow, participantNames: string[]): TripCardData {
     driverLabel: trip.drivers?.full_name ?? null,
     authorName: trip.employees?.display_name ?? '—',
     participantNames,
+    needsDocuments: trip.needs_documents,
+    authorTravels: trip.author_travels,
   };
 }
 
@@ -86,8 +91,13 @@ interface Recipient {
 /**
  * Кому уходит К12. Повторы убираются по идентификатору: автор может быть и
  * в АХО, и в финотделе одновременно.
+ *
+ * Финотдел получает К12 только об отмене поездки в область. Поездка по Минску
+ * его не касается, а о любом другом изменении ему в ту же минуту приходит
+ * новая К3 — с перечнем изменений и кнопкой «Документы готовы». Две карточки
+ * об одном событии читаются как два события.
  */
-async function changeRecipients(trip: TripRow): Promise<{
+async function changeRecipients(trip: TripRow, change: TripChange): Promise<{
   recipients: Recipient[];
   participantNames: string[];
 }> {
@@ -105,9 +115,10 @@ async function changeRecipients(trip: TripRow): Promise<{
 
   const people = (participants ?? []).filter((row) => row.employees !== null);
 
+  const financeNeeded = trip.needs_documents && change === 'cancelled';
   const [reception, finance] = await Promise.all([
     listEmployeesByRole('reception'),
-    listEmployeesByRole('finance'),
+    financeNeeded ? listEmployeesByRole('finance') : Promise.resolve([]),
   ]);
 
   const all: Recipient[] = [
@@ -144,12 +155,13 @@ export async function notifyTripChanged(
     return;
   }
 
-  const { recipients, participantNames } = await changeRecipients(trip);
+  const { recipients, participantNames } = await changeRecipients(trip, change);
   const card = cardK12(
     toCardData(trip, participantNames),
     change,
     details,
-    trip.docs_recheck_required,
+    // По Минску документов нет — и перепроверять нечего.
+    trip.needs_documents && trip.docs_recheck_required,
   );
 
   await Promise.all(
@@ -232,7 +244,10 @@ async function freeForTrip(trip: TripRow, kind: 'car' | 'driver'): Promise<Booki
           id: driver.id,
           // Без привязки Telegram водитель не получит Т1, и АХО должна это
           // видеть до того, как назначит его.
-          label: driver.telegramLinked ? driver.fullName : `${driver.fullName} — нет Telegram`,
+          label:
+            driver.telegramLinked || !DRIVER_TELEGRAM_ENABLED
+              ? driver.fullName
+              : `${driver.fullName} — нет Telegram`,
         })),
     };
   } catch (error) {

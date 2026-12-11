@@ -1,3 +1,5 @@
+import { DRIVER_TELEGRAM_ENABLED } from '@/config/app';
+
 import type { DriverConfirmation, TripStatus } from './queries';
 
 /**
@@ -32,6 +34,8 @@ export interface TripFacts {
   driverName: string | null;
   docsReadyAt: string | null;
   docsRecheckRequired: boolean;
+  /** По Минску документы не нужны: состояния «готовят документы» у поездки нет. */
+  needsDocuments: boolean;
   keysIssuedAt: string | null;
   odometerEndKm: number | null;
   distanceKm: number | null;
@@ -112,7 +116,17 @@ export function tripState(
 
   // Дальше поездка ещё не выехала: booked или docs_ready.
 
-  if (trip.needsDriver) {
+  // Без Telegram подтверждения нет (решение 10.12): водитель либо назначен,
+  // либо нет. Не назначен он, когда его сняли — болезнь, отпуск.
+  if (trip.needsDriver && !DRIVER_TELEGRAM_ENABLED && trip.driverName === null) {
+    return {
+      label: 'Нужен водитель',
+      tone: 'bad',
+      waitingFor: viewer.isAho ? 'назначить водителя' : null,
+    };
+  }
+
+  if (trip.needsDriver && DRIVER_TELEGRAM_ENABLED) {
     if (trip.driverConfirmation === 'declined') {
       return {
         label: 'Нужен другой водитель',
@@ -156,7 +170,7 @@ export function tripState(
     }
   }
 
-  if (trip.docsRecheckRequired) {
+  if (trip.needsDocuments && trip.docsRecheckRequired) {
     return {
       label: 'Документы проверяют заново',
       tone: 'warn',
@@ -164,7 +178,7 @@ export function tripState(
     };
   }
 
-  if (trip.docsReadyAt === null) {
+  if (trip.needsDocuments && trip.docsReadyAt === null) {
     return {
       label: 'Готовят документы',
       tone: 'warn',
@@ -212,10 +226,16 @@ export function nextStep(
         ? 'при возврате передайте показание одометра'
         : 'автор передаёт показание одометра при возврате';
     }
-    return 'водитель передаёт показание одометра при возврате';
+    return DRIVER_TELEGRAM_ENABLED
+      ? 'водитель передаёт показание одометра при возврате'
+      : 'при возврате рецепция вносит показание одометра и принимает ключи';
   }
 
-  if (trip.needsDriver) {
+  if (trip.needsDriver && !DRIVER_TELEGRAM_ENABLED && trip.driverName === null) {
+    return 'АХО назначает водителя';
+  }
+
+  if (trip.needsDriver && DRIVER_TELEGRAM_ENABLED) {
     if (trip.driverConfirmation === 'declined') {
       return 'АХО назначает другого водителя';
     }
@@ -227,17 +247,18 @@ export function nextStep(
     }
   }
 
-  if (trip.docsRecheckRequired) {
+  if (trip.needsDocuments && trip.docsRecheckRequired) {
     return 'финотдел проверяет документы заново';
   }
 
-  if (trip.docsReadyAt === null) {
+  if (trip.needsDocuments && trip.docsReadyAt === null) {
     return 'финотдел готовит документы';
   }
 
   if (trip.keysIssuedAt === null) {
     const departed = new Date(trip.startsAt).getTime() <= now.getTime();
-    const where = viewer.isAuthor ? 'заберите документы и ключи на рецепции' : 'выдача ключей на рецепции';
+    const pickup = trip.needsDocuments ? 'заберите документы и ключи на рецепции' : 'заберите ключи на рецепции';
+    const where = viewer.isAuthor ? pickup : 'выдача ключей на рецепции';
     return departed ? `${where} — время выезда наступило` : where;
   }
 

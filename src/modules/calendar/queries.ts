@@ -31,6 +31,8 @@ export interface CalendarSpan {
   kind: SpanKind;
   /** Номер поездки — только у занятости поездкой, по нему открывается Э3. */
   tripId: number | null;
+  /** Ремонт — только у полосы ремонта, по нему открывается окно ремонта. */
+  repair: CalendarRepair | null;
   /** Первый и последний день отрезка в пределах показанного периода. */
   from: string;
   to: string;
@@ -45,10 +47,21 @@ export interface CalendarSpan {
   detail: string | null;
 }
 
+/** Ремонт целиком, а не срезанный по видимому периоду: для окна ремонта. */
+export interface CalendarRepair {
+  id: string;
+  carId: string;
+  since: string;
+  until: string | null;
+  note: string | null;
+}
+
 export interface CalendarRow {
   id: string;
   title: string;
   subtitle: string | null;
+  /** Одометр машины — для окна ремонта; у водителя `null`. */
+  odometerKm: number | null;
   spans: CalendarSpan[];
 }
 
@@ -71,6 +84,7 @@ interface TripRow {
 }
 
 interface RepairRow {
+  id: string;
   car_id: string;
   since: string;
   until: string | null;
@@ -101,10 +115,10 @@ export async function loadCalendar(since: string, until: string): Promise<Calend
 
   const cars = await db
     .from('cars')
-    .select('id, plate, model')
+    .select('id, plate, model, odometer_km')
     .eq('is_active', true)
     .order('plate')
-    .returns<{ id: string; plate: string; model: string }[]>();
+    .returns<{ id: string; plate: string; model: string; odometer_km: number | null }[]>();
 
   const drivers = await db
     .from('drivers')
@@ -130,7 +144,7 @@ export async function loadCalendar(since: string, until: string): Promise<Calend
 
   const repairs = await db
     .from('car_repairs')
-    .select('car_id, since, until, note')
+    .select('id, car_id, since, until, note')
     .or(`until.is.null,until.gte.${since}`)
     .lte('since', until)
     .order('since')
@@ -154,6 +168,7 @@ export async function loadCalendar(since: string, until: string): Promise<Calend
     id: car.id,
     title: car.model,
     subtitle: car.plate,
+    odometerKm: car.odometer_km,
     spans: [],
   }));
 
@@ -161,6 +176,7 @@ export async function loadCalendar(since: string, until: string): Promise<Calend
     id: driver.id,
     title: driver.full_name,
     subtitle: null,
+    odometerKm: null,
     spans: [],
   }));
 
@@ -187,6 +203,7 @@ export async function loadCalendar(since: string, until: string): Promise<Calend
       key: `trip-${trip.id}`,
       kind: 'trip',
       tripId: trip.id,
+      repair: null,
       ...bounds,
       title: trip.route,
       when: formatPeriod(new Date(trip.starts_at), new Date(trip.ends_at)),
@@ -205,9 +222,16 @@ export async function loadCalendar(since: string, until: string): Promise<Calend
     }
 
     put(repair.car_id, {
-      key: `repair-${repair.car_id}-${repair.since}`,
+      key: `repair-${repair.id}`,
       kind: 'repair',
       tripId: null,
+      repair: {
+        id: repair.id,
+        carId: repair.car_id,
+        since: repair.since,
+        until: repair.until,
+        note: repair.note,
+      },
       ...bounds,
       title: 'Ремонт',
       when: dateRange(repair.since, repair.until),
@@ -226,6 +250,7 @@ export async function loadCalendar(since: string, until: string): Promise<Calend
       key: `away-${period.driver_id}-${period.since}`,
       kind: 'away',
       tripId: null,
+      repair: null,
       ...bounds,
       title: capitalize(REASON_LABEL[period.reason]),
       when: dateRange(period.since, period.until),

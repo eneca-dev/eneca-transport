@@ -10,9 +10,16 @@ import { APP_TIMEZONE } from '@/config/app';
 import { toMinskDate } from '@/modules/trips/booking';
 
 import { loadCalendarRange } from './actions';
+import { RepairPanel } from './RepairPanel';
 import { isWeekend, toLanes } from './spans';
 
-import type { CalendarData, CalendarRow, CalendarSpan, SpanKind } from './queries';
+import type {
+  CalendarData,
+  CalendarRepair,
+  CalendarRow,
+  CalendarSpan,
+  SpanKind,
+} from './queries';
 
 /**
  * Э6 «Календарь».
@@ -98,14 +105,21 @@ interface Hint {
   y: number;
 }
 
+/** Открытое окно ремонта: машина и сам ремонт. */
+interface OpenedRepair {
+  row: CalendarRow;
+  repair: CalendarRepair;
+}
+
 interface BarsProps {
   row: CalendarRow;
   dates: string[];
   columns: string;
   onHint: (hint: Hint | null) => void;
+  onOpenRepair: (opened: OpenedRepair) => void;
 }
 
-function Bars({ row, dates, columns, onHint }: BarsProps) {
+function Bars({ row, dates, columns, onHint, onOpenRepair }: BarsProps) {
   const router = useRouter();
   const lanes = toLanes(row.spans);
   const height = Math.max(lanes.length, 1);
@@ -177,11 +191,14 @@ function Bars({ row, dates, columns, onHint }: BarsProps) {
               onFocus={(event) => show(span, event.currentTarget)}
               onBlur={() => onHint(null)}
               onClick={(event) => {
-                // Поездка открывается, остальное только показывает подсказку —
-                // на телефоне наведения нет, и нажатие единственный способ её
-                // увидеть.
+                // Поездка открывается, ремонт — окном ремонта, остальное только
+                // показывает подсказку: на телефоне наведения нет, и нажатие
+                // единственный способ её увидеть.
                 if (span.tripId) {
                   router.push(`/trips/${span.tripId}`);
+                } else if (span.repair) {
+                  onHint(null);
+                  onOpenRepair({ row, repair: span.repair });
                 } else {
                   show(span, event.currentTarget);
                 }
@@ -210,6 +227,7 @@ export function CalendarScreen() {
   const [data, setData] = useState<CalendarData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hint, setHint] = useState<Hint | null>(null);
+  const [opened, setOpened] = useState<OpenedRepair | null>(null);
   const [pending, startTransition] = useTransition();
 
   const range = rangeFor(span, anchor);
@@ -339,8 +357,6 @@ export function CalendarScreen() {
 
       {data === null && !error && <p className="text-sm text-fg-soft">Загрузка…</p>}
 
-      {data && span === 'day' && <DayList data={data} />}
-
       {data && span !== 'day' && (
         <>
           {/* Прокручивается вбок: месяц в 31 колонку на узкий экран не влезет,
@@ -387,6 +403,7 @@ export function CalendarScreen() {
                     dates={dates}
                     columns={columns}
                     onHint={setHint}
+                    onOpenRepair={setOpened}
                   />
                 ))
               )}
@@ -402,6 +419,7 @@ export function CalendarScreen() {
                     dates={dates}
                     columns={columns}
                     onHint={setHint}
+                    onOpenRepair={setOpened}
                   />
                 ))
               )}
@@ -415,9 +433,23 @@ export function CalendarScreen() {
                 {MARK_LABEL[kind]}
               </span>
             ))}
-            <span>Наведите на полосу — покажу подробности. Поездка открывается нажатием.</span>
+            <span>
+              Наведите на полосу — покажу подробности. Поездка и ремонт открываются нажатием.
+            </span>
           </div>
         </>
+      )}
+
+      {data && span === 'day' && <DayList data={data} onOpenRepair={setOpened} />}
+
+      {opened && (
+        <RepairPanel
+          key={opened.repair.id}
+          row={opened.row}
+          repair={opened.repair}
+          onChanged={() => load(range.since, range.until)}
+          onClose={() => setOpened(null)}
+        />
       )}
 
       {hint && <HintBox hint={hint} />}
@@ -435,7 +467,12 @@ export function CalendarScreen() {
  * Пустые строки пропускаются: смысл дня в том, что занято, а свободные машины
  * считаются взглядом по тому, чего в списке нет.
  */
-function DayList({ data }: { data: CalendarData }) {
+interface DayListProps {
+  data: CalendarData;
+  onOpenRepair: (opened: OpenedRepair) => void;
+}
+
+function DayList({ data, onOpenRepair }: DayListProps) {
   const router = useRouter();
   const rows = [...data.cars, ...data.drivers].filter((row) => row.spans.length > 0);
 
@@ -461,8 +498,14 @@ function DayList({ data }: { data: CalendarData }) {
               <li key={span.key}>
                 <button
                   type="button"
-                  disabled={span.tripId === null}
-                  onClick={() => span.tripId !== null && router.push(`/trips/${span.tripId}`)}
+                  disabled={span.tripId === null && span.repair === null}
+                  onClick={() => {
+                    if (span.tripId !== null) {
+                      router.push(`/trips/${span.tripId}`);
+                    } else if (span.repair) {
+                      onOpenRepair({ row, repair: span.repair });
+                    }
+                  }}
                   className="flex w-full items-start gap-2 rounded-md px-1 py-1 text-left text-sm enabled:hover:bg-surface-soft"
                 >
                   <span

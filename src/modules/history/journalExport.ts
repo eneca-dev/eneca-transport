@@ -2,7 +2,7 @@ import ExcelJS from 'exceljs';
 
 import { toMinskDate } from '@/modules/trips/booking';
 
-import type { HistoryRow } from './queries';
+import type { HistoryRow, MileageRow } from './queries';
 
 /**
  * Выгрузка журнала выездов: один файл, в нём по листу на каждую машину или
@@ -49,12 +49,29 @@ interface Column {
   header: string;
   width: number;
   value: (row: HistoryRow) => string | number;
+  /** Та же колонка для строки пробега без поездки. */
+  mileage: (row: MileageRow) => string | number;
   align: 'left' | 'center';
 }
 
-/** Если ехали без водителя, за рулём был автор заявки. */
+function mileageKm(row: MileageRow): number {
+  return row.fromKm === null ? 0 : row.toKm - row.fromKm;
+}
+
+/**
+ * Если ехали без водителя, за рулём был кто-то из едущих. Автор, который
+ * оформил поездку для других, за рулём не был.
+ */
 function whoDrove(row: HistoryRow): string {
-  return row.driverName ?? `${row.authorName} (сам)`;
+  if (row.driverName) return row.driverName;
+  return row.authorTravels ? `${row.authorName} (сам)` : `${row.travelerNames.join(', ')} (сами)`;
+}
+
+/** Кто ехал; если автор только оформил поездку — он отдельной припиской. */
+function whoTravelled(row: HistoryRow): string {
+  return row.authorTravels
+    ? row.authorName
+    : `${row.travelerNames.join(', ')} (оформил: ${row.authorName})`;
 }
 
 const COLUMNS = {
@@ -62,37 +79,66 @@ const COLUMNS = {
     header: 'Дата',
     width: 11,
     value: (row) => toDisplayDate(toMinskDate(new Date(row.startsAt))),
+    mileage: (row) => toDisplayDate(toMinskDate(new Date(row.at))),
     align: 'center',
   },
-  car: { header: 'Автомобиль', width: 24, value: (row) => row.carLabel ?? '—', align: 'left' },
-  driver: { header: 'Водитель', width: 24, value: whoDrove, align: 'left' },
-  author: { header: 'Сотрудник', width: 22, value: (row) => row.authorName, align: 'left' },
-  route: { header: 'Город следования', width: 22, value: (row) => row.route, align: 'left' },
+  car: {
+    header: 'Автомобиль',
+    width: 24,
+    value: (row) => row.carLabel ?? '—',
+    mileage: (row) => row.carLabel,
+    align: 'left',
+  },
+  driver: { header: 'Водитель', width: 24, value: whoDrove, mileage: () => '—', align: 'left' },
+  author: {
+    header: 'Сотрудник',
+    width: 22,
+    value: whoTravelled,
+    mileage: (row) => `АХО: ${row.enteredBy}`,
+    align: 'left',
+  },
+  route: {
+    header: 'Город следования',
+    width: 22,
+    value: (row) => row.route,
+    mileage: (row) => (row.afterRepair ? 'в ремонт и обратно' : 'без поездки'),
+    align: 'left',
+  },
   start: {
     header: 'Пробег машины при выезде',
     width: 15,
     value: (row) => row.odometerStartKm ?? '',
+    mileage: (row) => row.fromKm ?? '',
     align: 'center',
   },
   end: {
     header: 'Пробег машины при возврате',
     width: 15,
     value: (row) => row.odometerEndKm ?? '',
+    mileage: (row) => row.toKm,
     align: 'center',
   },
   fuel: {
     header: 'Заправка, ЛИТРЫ',
     width: 11,
     value: (row) => row.fuelLiters ?? '',
+    mileage: () => '',
     align: 'center',
   },
   place: {
     header: 'Место заправки',
     width: 20,
     value: (row) => row.fuelPlace ?? '',
+    mileage: () => '',
     align: 'left',
   },
-  note: { header: 'Примечание', width: 30, value: (row) => row.returnNote ?? '', align: 'left' },
+  note: {
+    header: 'Примечание',
+    width: 30,
+    value: (row) => row.returnNote ?? '',
+    mileage: (row) => [`+${mileageKm(row).toLocaleString('ru-RU')} км`, row.note].filter(Boolean).join(', '),
+    align: 'left',
+  },
 } satisfies Record<string, Column>;
 
 const THIN: Partial<ExcelJS.Borders> = {
@@ -120,9 +166,11 @@ interface Group {
   /** Колонка, которая на этом листе не нужна — она в шапке. */
   omit: 'car' | 'driver' | null;
   rows: HistoryRow[];
+  /** Пробег без поездки — только в журнале машины. */
+  mileage: MileageRow[];
 }
 
-function groupRows(rows: HistoryRow[], groupBy: JournalGroupBy): Group[] {
+function groupRows(rows: HistoryRow[], groupBy: JournalGroupBy, mileage: MileageRow[]): Group[] {
   const groups = new Map<string, Group>();
 
   for (const row of rows) {
@@ -132,15 +180,31 @@ function groupRows(rows: HistoryRow[], groupBy: JournalGroupBy): Group[] {
     if (!groups.has(id)) {
       groups.set(id, groupBy === 'car'
         ? key
-          ? { label: row.carLabel ?? '—', subject: 'Автомобиль, государственный номер:', omit: 'car', rows: [] }
-          : { label: 'Машина не выбрана', subject: 'Машина не выбрана', omit: null, rows: [] }
+          ? { label: row.carLabel ?? '—', subject: 'Автомобиль, государственный номер:', omit: 'car', rows: [], mileage: [] }
+          : { label: 'Машина не выбрана', subject: 'Машина не выбрана', omit: null, rows: [], mileage: [] }
         : key
-          ? { label: row.driverName ?? '—', subject: 'Водитель:', omit: 'driver', rows: [] }
+          ? { label: row.driverName ?? '—', subject: 'Водитель:', omit: 'driver', rows: [], mileage: [] }
           // Поездки, где за рулём был сам сотрудник, — отдельным листом,
           // чтобы в выгрузке по водителям не пропал ни один выезд.
-          : { label: 'Без водителя', subject: 'Ехали сами, без водителя', omit: null, rows: [] });
+          : { label: 'Без водителя', subject: 'Ехали сами, без водителя', omit: null, rows: [], mileage: [] });
     }
     groups.get(id)?.rows.push(row);
+  }
+
+  // Водителя у пробега без поездки нет: в выгрузку по водителям он не идёт.
+  if (groupBy === 'car') {
+    for (const row of mileage) {
+      if (!groups.has(row.carId)) {
+        groups.set(row.carId, {
+          label: row.carLabel,
+          subject: 'Автомобиль, государственный номер:',
+          omit: 'car',
+          rows: [],
+          mileage: [],
+        });
+      }
+      groups.get(row.carId)?.mileage.push(row);
+    }
   }
 
   return [...groups.entries()]
@@ -160,10 +224,12 @@ function sheetName(label: string, taken: Set<string>): string {
   return name;
 }
 
-function totals(rows: HistoryRow[]): { km: number; fuel: number } {
+function totals(rows: HistoryRow[], mileage: MileageRow[] = []): { km: number; fuel: number; extraKm: number } {
+  const extraKm = mileage.reduce((sum, row) => sum + mileageKm(row), 0);
   return {
-    km: rows.reduce((sum, row) => sum + (row.distanceKm ?? 0), 0),
+    km: rows.reduce((sum, row) => sum + (row.distanceKm ?? 0), 0) + extraKm,
     fuel: Math.round(rows.reduce((sum, row) => sum + (row.fuelLiters ?? 0), 0) * 10) / 10,
+    extraKm,
   };
 }
 
@@ -246,20 +312,28 @@ function writeJournalSheet(workbook: ExcelJS.Workbook, name: string, group: Grou
     sheet.getCell(3, 1).font = { bold: true };
   }
 
+  // Поездки и пробег без поездки — одной лентой по времени, как в бумажном
+  // журнале: иначе одометр в соседних строках скачет.
+  const lines = [
+    ...group.rows.map((row) => ({ at: row.startsAt, cells: columns.map((column) => column.value(row)) })),
+    ...group.mileage.map((row) => ({ at: row.at, cells: columns.map((column) => column.mileage(row)) })),
+  ].sort((a, b) => a.at.localeCompare(b.at));
+
   writeTable(
     sheet,
     HEADER_ROW,
     columns.map((column) => column.header),
-    group.rows.map((row) => columns.map((column) => column.value(row))),
+    lines.map((line) => line.cells),
     columns.map((column) => column.align),
   );
 
-  const { km, fuel } = totals(group.rows);
-  const totalRow = HEADER_ROW + group.rows.length + 2;
+  const { km, fuel, extraKm } = totals(group.rows, group.mileage);
+  const totalRow = HEADER_ROW + lines.length + 2;
   sheet.mergeCells(totalRow, 1, totalRow, last);
   sheet.getCell(totalRow, 1).value =
-    `Итого: выездов ${group.rows.length}, пробег ${km.toLocaleString('ru-RU')} км, ` +
-    `заправлено ${fuel.toLocaleString('ru-RU')} л`;
+    `Итого: выездов ${group.rows.length}, пробег ${km.toLocaleString('ru-RU')} км` +
+    (extraKm > 0 ? ` (из них без поездки ${extraKm.toLocaleString('ru-RU')} км)` : '') +
+    `, заправлено ${fuel.toLocaleString('ru-RU')} л`;
   sheet.getCell(totalRow, 1).font = { bold: true };
 }
 
@@ -280,10 +354,13 @@ function writeSummarySheet(workbook: ExcelJS.Workbook, groups: Group[], period: 
   }
 
   const lines = groups.map((group) => {
-    const { km, fuel } = totals(group.rows);
+    const { km, fuel } = totals(group.rows, group.mileage);
     return [group.label, group.rows.length, km, fuel];
   });
-  const all = totals(groups.flatMap((group) => group.rows));
+  const all = totals(
+    groups.flatMap((group) => group.rows),
+    groups.flatMap((group) => group.mileage),
+  );
   lines.push(['Всего', groups.reduce((sum, group) => sum + group.rows.length, 0), all.km, all.fuel]);
 
   writeTable(
@@ -296,14 +373,18 @@ function writeSummarySheet(workbook: ExcelJS.Workbook, groups: Group[], period: 
   sheet.getRow(4 + lines.length).font = { bold: true };
 }
 
-export function buildJournalWorkbook(rows: HistoryRow[], options: JournalOptions): ExcelJS.Workbook {
+export function buildJournalWorkbook(
+  rows: HistoryRow[],
+  options: JournalOptions,
+  mileage: MileageRow[] = [],
+): ExcelJS.Workbook {
   // Отменённые поездки не выезжали — в журнал выездов они не попадают.
   // Журнал заполняется по порядку дней, а история на экране — от новых к старым.
   const closed = rows
     .filter((row) => row.status === 'closed')
     .sort((a, b) => a.startsAt.localeCompare(b.startsAt));
 
-  const groups = groupRows(closed, options.groupBy);
+  const groups = groupRows(closed, options.groupBy, mileage);
   const period = periodTitle(options.since, options.until);
 
   const workbook = new ExcelJS.Workbook();

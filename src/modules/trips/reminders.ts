@@ -4,7 +4,7 @@ import { cardK15, cardK5 } from '@/lib/bots/cards';
 import { sendCard } from '@/lib/bots/teamsSender';
 import { sendTelegramMessage } from '@/lib/bots/telegram';
 import { messageT3 } from '@/lib/bots/telegramMessages';
-import { OVERDUE_REMINDER_HOUR, REMINDER_EVE_HOUR } from '@/config/app';
+import { DRIVER_TELEGRAM_ENABLED, OVERDUE_REMINDER_HOUR, REMINDER_EVE_HOUR } from '@/config/app';
 import { getDb } from '@/config/supabase';
 import { formatMoment, formatWhenAhead } from '@/lib/datetime';
 import { listEmployeesByRole } from '@/modules/employees/queries';
@@ -18,6 +18,7 @@ import {
   toMinskDate,
 } from './booking';
 import { tripRef } from './tripLabel';
+import { loadTripPeople, travelersOf } from './travelers';
 import { skipDriverDelivery } from './undelivered';
 
 import type { TripCardData } from '@/lib/bots/cards';
@@ -41,6 +42,7 @@ interface TripRow {
   driver_id: string | null;
   docs_ready_at: string | null;
   docs_recheck_required: boolean;
+  needs_documents: boolean;
   odometer_end_km: number | null;
   cars: { plate: string; model: string } | null;
   drivers: { full_name: string; telegram_chat_id: number | null } | null;
@@ -49,7 +51,7 @@ interface TripRow {
 
 const SELECT =
   'id, starts_at, ends_at, route, contract, purpose, author_id, driver_id, ' +
-  'docs_ready_at, docs_recheck_required, odometer_end_km, ' +
+  'docs_ready_at, docs_recheck_required, needs_documents, odometer_end_km, ' +
   'cars(plate, model), drivers(full_name, telegram_chat_id), ' +
   'employees!trips_author_id_fkey(entra_oid, display_name)';
 
@@ -65,6 +67,7 @@ function toCardData(trip: TripRow): TripCardData {
     driverLabel: trip.drivers?.full_name ?? null,
     authorName: trip.employees?.display_name ?? '—',
     participantNames: [],
+    needsDocuments: trip.needs_documents,
   };
 }
 
@@ -105,28 +108,37 @@ async function remindDayBefore(now: Date): Promise<number> {
     const departure = formatMoment(new Date(trip.starts_at));
     const when = formatWhenAhead(now, new Date(trip.starts_at));
 
-    if (trip.employees) {
-      const author = trip.employees;
-      await deliverOnce(
+    // К5 едущим, а не автору: рецепция бронирует машины для других, и
+    // напоминание «завтра выезд» нужно тем, кто поедет (решение 10.12).
+    const people = await loadTripPeople(trip.id);
+    if (people) {
+      const card = cardK5(
         {
-          template: 'K5',
-          channel: 'teams',
-          tripId: trip.id,
-          recipient: { employeeId: trip.author_id },
-          dedupeKey: `K5:trip:${trip.id}`,
+          ...toCardData(trip),
+          participantNames: people.participants.map((person) => person.displayName),
+          authorTravels: people.authorTravels,
         },
-        () =>
-          sendCard(
-            trip.author_id,
-            author.entra_oid,
-            cardK5(
-              toCardData(trip),
-              when,
-              departure,
-              trip.docs_ready_at !== null && !trip.docs_recheck_required,
-            ),
-          ),
+        when,
+        departure,
+        trip.docs_ready_at !== null && !trip.docs_recheck_required,
       );
+
+      for (const person of travelersOf(people)) {
+        await deliverOnce(
+          {
+            template: 'K5',
+            channel: 'teams',
+            tripId: trip.id,
+            recipient: { employeeId: person.id },
+            // У автора ключ прежний: до 10.12 К5 уходила только ему, и
+            // смена ключа в день деплоя прислала бы напоминание второй раз.
+            dedupeKey: person.id === trip.author_id
+              ? `K5:trip:${trip.id}`
+              : `K5:trip:${trip.id}:employee:${person.id}`,
+          },
+          () => sendCard(person.id, person.entraOid, card),
+        );
+      }
     }
 
     if (trip.driver_id) {
@@ -209,7 +221,14 @@ async function remindOverdue(now: Date): Promise<number> {
   }
 
   const day = toMinskDate(now);
-  const aho = await listEmployeesByRole('aho');
+  // У кого есть и роль рецепции, в тот же час получает сводку К6, а в ней
+  // просроченные уже перечислены. Вторая карточка о том же ему не нужна.
+  const [allAho, reception] = await Promise.all([
+    listEmployeesByRole('aho'),
+    listEmployeesByRole('reception'),
+  ]);
+  const receptionIds = new Set(reception.map((person) => person.id));
+  const aho = allAho.filter((person) => !receptionIds.has(person.id));
 
   for (const trip of trips) {
     /**
@@ -221,7 +240,10 @@ async function remindOverdue(now: Date): Promise<number> {
      * она за этим и следит.
      */
     const odometerIn = trip.odometer_end_km !== null;
-    const withAuthor = trip.employees !== null && !odometerIn;
+    // Возврат поездки с водителем вносит рецепция (решение 10.12): автору
+    // нечего с этим сделать, и упрекать его нельзя. Остаётся АХО.
+    const byReception = !DRIVER_TELEGRAM_ENABLED && trip.driver_id !== null;
+    const withAuthor = trip.employees !== null && !odometerIn && !byReception;
 
     const card = cardK15(toCardData(trip), formatMoment(new Date(trip.ends_at)), odometerIn);
 
