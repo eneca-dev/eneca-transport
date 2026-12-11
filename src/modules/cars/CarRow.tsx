@@ -16,6 +16,7 @@ function repairPeriod(repair: CarRepair): string {
 }
 
 interface CarRowProps {
+  id?: string;
   car: Car;
   pending: boolean;
   onEdit: () => void;
@@ -32,6 +33,7 @@ interface CarRowProps {
 }
 
 export function CarRow({
+  id,
   car,
   pending,
   onEdit,
@@ -45,7 +47,7 @@ export function CarRow({
   const planned = car.plannedRepair;
 
   return (
-    <li className="px-4 py-3">
+    <li id={id} className="px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
         <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">

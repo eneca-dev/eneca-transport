@@ -80,6 +80,15 @@ export function CarsScreen() {
     run((token) => loadCars(token));
   }, [run]);
 
+  // Переход из календаря (клик по ремонту) добавляет ?car=<id> — прокручиваем
+  // к этой машине, иначе её ищут глазами в длинном списке.
+  useEffect(() => {
+    if (!cars) return;
+    const carId = new URLSearchParams(window.location.search).get('car');
+    if (!carId) return;
+    document.getElementById(`car-${carId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [cars]);
+
   function handleCreate(input: CarInput) {
     run((token) => createCar(token, input), () => setAdding(false));
   }
@@ -193,7 +202,7 @@ export function CarsScreen() {
 
             if (form) {
               return (
-                <li key={car.id} className="p-4">
+                <li key={car.id} id={`car-${car.id}`} className="p-4">
                   {form}
                 </li>
               );
@@ -202,6 +211,7 @@ export function CarsScreen() {
             return (
               <CarRow
                 key={car.id}
+                id={`car-${car.id}`}
                 car={car}
                 pending={pending}
                 onEdit={() => open({ kind: 'edit', car })}

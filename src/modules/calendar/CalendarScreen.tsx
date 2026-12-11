@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useRef, useState, useTransition } from 'react';
+import { useCallback, useEffect, useState, useTransition } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 import { BUTTON_SECONDARY } from '@/components/controls';
@@ -10,12 +10,10 @@ import { APP_TIMEZONE } from '@/config/app';
 import { toMinskDate } from '@/modules/trips/booking';
 
 import { loadCalendarRange } from './actions';
-import { RepairPanel } from './RepairPanel';
 import { isWeekend, toLanes } from './spans';
 
 import type {
   CalendarData,
-  CalendarRepair,
   CalendarRow,
   CalendarSpan,
   SpanKind,
@@ -105,21 +103,14 @@ interface Hint {
   y: number;
 }
 
-/** Открытое окно ремонта: машина и сам ремонт. */
-interface OpenedRepair {
-  row: CalendarRow;
-  repair: CalendarRepair;
-}
-
 interface BarsProps {
   row: CalendarRow;
   dates: string[];
   columns: string;
   onHint: (hint: Hint | null) => void;
-  onOpenRepair: (opened: OpenedRepair) => void;
 }
 
-function Bars({ row, dates, columns, onHint, onOpenRepair }: BarsProps) {
+function Bars({ row, dates, columns, onHint }: BarsProps) {
   const router = useRouter();
   const lanes = toLanes(row.spans);
   const height = Math.max(lanes.length, 1);
@@ -191,14 +182,14 @@ function Bars({ row, dates, columns, onHint, onOpenRepair }: BarsProps) {
               onFocus={(event) => show(span, event.currentTarget)}
               onBlur={() => onHint(null)}
               onClick={(event) => {
-                // Поездка открывается, ремонт — окном ремонта, остальное только
+                // Поездка и ремонт переносят на свой экран, как и везде в
+                // приложении — не окном поверх календаря. Остальное только
                 // показывает подсказку: на телефоне наведения нет, и нажатие
                 // единственный способ её увидеть.
                 if (span.tripId) {
                   router.push(`/trips/${span.tripId}`);
                 } else if (span.repair) {
-                  onHint(null);
-                  onOpenRepair({ row, repair: span.repair });
+                  router.push(`/cars?car=${span.repair.carId}`);
                 } else {
                   show(span, event.currentTarget);
                 }
@@ -227,20 +218,7 @@ export function CalendarScreen() {
   const [data, setData] = useState<CalendarData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hint, setHint] = useState<Hint | null>(null);
-  const [opened, setOpened] = useState<OpenedRepair | null>(null);
-  const openedPanelRef = useRef<HTMLDivElement | null>(null);
   const [pending, startTransition] = useTransition();
-
-  // Окно ремонта рисуется одно, ниже всей таблицы (машины и водители, строк
-  // может быть много), а не рядом с нажатой полосой — иначе пришлось бы
-  // встраивать его в горизонтально прокручиваемую сетку дней. Без скролла
-  // открытие в недельном и месячном виде никак не видно: нажали — и будто
-  // ничего не произошло, хотя окно уже открылось внизу страницы.
-  useEffect(() => {
-    if (opened) {
-      openedPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-  }, [opened]);
 
   const range = rangeFor(span, anchor);
 
@@ -415,7 +393,6 @@ export function CalendarScreen() {
                     dates={dates}
                     columns={columns}
                     onHint={setHint}
-                    onOpenRepair={setOpened}
                   />
                 ))
               )}
@@ -431,7 +408,6 @@ export function CalendarScreen() {
                     dates={dates}
                     columns={columns}
                     onHint={setHint}
-                    onOpenRepair={setOpened}
                   />
                 ))
               )}
@@ -452,19 +428,7 @@ export function CalendarScreen() {
         </>
       )}
 
-      {data && span === 'day' && <DayList data={data} onOpenRepair={setOpened} />}
-
-      {opened && (
-        <div ref={openedPanelRef}>
-          <RepairPanel
-            key={opened.repair.id}
-            row={opened.row}
-            repair={opened.repair}
-            onChanged={() => load(range.since, range.until)}
-            onClose={() => setOpened(null)}
-          />
-        </div>
-      )}
+      {data && span === 'day' && <DayList data={data} />}
 
       {hint && <HintBox hint={hint} />}
     </section>
@@ -483,10 +447,9 @@ export function CalendarScreen() {
  */
 interface DayListProps {
   data: CalendarData;
-  onOpenRepair: (opened: OpenedRepair) => void;
 }
 
-function DayList({ data, onOpenRepair }: DayListProps) {
+function DayList({ data }: DayListProps) {
   const router = useRouter();
   const rows = [...data.cars, ...data.drivers].filter((row) => row.spans.length > 0);
 
@@ -517,7 +480,7 @@ function DayList({ data, onOpenRepair }: DayListProps) {
                     if (span.tripId !== null) {
                       router.push(`/trips/${span.tripId}`);
                     } else if (span.repair) {
-                      onOpenRepair({ row, repair: span.repair });
+                      router.push(`/cars?car=${span.repair.carId}`);
                     }
                   }}
                   className="flex w-full items-start gap-2 rounded-md px-1 py-1 text-left text-sm enabled:hover:bg-surface-soft"
