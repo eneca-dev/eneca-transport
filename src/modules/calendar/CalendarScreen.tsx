@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useState, useTransition } from 'react';
+import { useCallback, useEffect, useRef, useState, useTransition } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 import { BUTTON_SECONDARY } from '@/components/controls';
@@ -228,7 +228,19 @@ export function CalendarScreen() {
   const [error, setError] = useState<string | null>(null);
   const [hint, setHint] = useState<Hint | null>(null);
   const [opened, setOpened] = useState<OpenedRepair | null>(null);
+  const openedPanelRef = useRef<HTMLDivElement | null>(null);
   const [pending, startTransition] = useTransition();
+
+  // Окно ремонта рисуется одно, ниже всей таблицы (машины и водители, строк
+  // может быть много), а не рядом с нажатой полосой — иначе пришлось бы
+  // встраивать его в горизонтально прокручиваемую сетку дней. Без скролла
+  // открытие в недельном и месячном виде никак не видно: нажали — и будто
+  // ничего не произошло, хотя окно уже открылось внизу страницы.
+  useEffect(() => {
+    if (opened) {
+      openedPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [opened]);
 
   const range = rangeFor(span, anchor);
 
@@ -443,13 +455,15 @@ export function CalendarScreen() {
       {data && span === 'day' && <DayList data={data} onOpenRepair={setOpened} />}
 
       {opened && (
-        <RepairPanel
-          key={opened.repair.id}
-          row={opened.row}
-          repair={opened.repair}
-          onChanged={() => load(range.since, range.until)}
-          onClose={() => setOpened(null)}
-        />
+        <div ref={openedPanelRef}>
+          <RepairPanel
+            key={opened.repair.id}
+            row={opened.row}
+            repair={opened.repair}
+            onChanged={() => load(range.since, range.until)}
+            onClose={() => setOpened(null)}
+          />
+        </div>
       )}
 
       {hint && <HintBox hint={hint} />}
