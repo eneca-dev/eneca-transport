@@ -10,25 +10,25 @@ import { APP_TIMEZONE } from '@/config/app';
 import { toMinskDate } from '@/modules/trips/booking';
 
 import { loadCalendarRange } from './actions';
-import { isWeekend, toLanes } from './spans';
+import { capitalize, isWeekend, toLanes } from './spans';
 
 import type {
   CalendarData,
   CalendarRow,
   CalendarSpan,
-  SpanKind,
 } from './queries';
+import type { SpanKind } from './spans';
 
 /**
  * Э6 «Календарь».
  *
  * Занятость показана полосами: многодневная поездка или ремонт — одна полоса
- * через все свои дни, а не подпись, повторённая в каждой клетке. Что это
- * такое, говорит цвет; подробности — в подсказке при наведении и по нажатию.
+ * через все свои дни, а не подпись, повторённая в каждой клетке. Цвет говорит,
+ * чего ждёт поездка; подробности — в подсказке при наведении и по нажатию.
  *
- * Подписей в полосах нет намеренно. Колонка дня шириной в два символа не
- * вмещает ни «ремонт», ни «#127», зато слово растягивает колонку и месяц
- * перестаёт влезать на экран.
+ * На полосе только номер заявки. В месяце он без решётки: колонка дня
+ * рассчитана на четыре цифры, а слово растянуло бы её, и месяц перестал бы
+ * влезать на экран.
  *
  * Неделя по умолчанию: АХО смотрит календарь, чтобы понять, что свободно на
  * ближайшие дни.
@@ -55,16 +55,25 @@ const monthTitle = new Intl.DateTimeFormat('ru-RU', {
 });
 
 const MARK_CLASS: Record<SpanKind, string> = {
-  trip: 'bg-mark-busy',
-  repair: 'bg-mark-repair',
-  away: 'bg-mark-away',
+  docs: 'bg-mark-docs text-mark-docs-fg',
+  keys: 'bg-mark-keys text-mark-keys-fg',
+  trip: 'bg-mark-trip text-mark-trip-fg',
+  done: 'bg-mark-done text-mark-done-fg',
+  repair: 'bg-mark-repair text-mark-repair-fg',
+  away: 'bg-mark-away text-mark-away-fg',
 };
 
 const MARK_LABEL: Record<SpanKind, string> = {
-  trip: 'поездка',
+  docs: 'ждёт финотдел',
+  keys: 'ждёт ключи',
+  trip: 'в поездке',
+  done: 'завершена',
   repair: 'ремонт',
   away: 'водитель не работает',
 };
+
+/** Заливки светлые, и без обводки цветом текста метка теряется на фоне. */
+const MARK_OUTLINE = 'inset-ring inset-ring-current/30';
 
 /** Понедельник недели, в которую попадает дата. */
 function startOfWeek(date: Date): Date {
@@ -107,10 +116,12 @@ interface BarsProps {
   row: CalendarRow;
   dates: string[];
   columns: string;
+  /** Месяц: колонки узкие, номер пишется без решётки. */
+  compact: boolean;
   onHint: (hint: Hint | null) => void;
 }
 
-function Bars({ row, dates, columns, onHint }: BarsProps) {
+function Bars({ row, dates, columns, compact, onHint }: BarsProps) {
   const router = useRouter();
   const lanes = toLanes(row.spans);
   const height = Math.max(lanes.length, 1);
@@ -130,7 +141,7 @@ function Bars({ row, dates, columns, onHint }: BarsProps) {
           выглядело как зачёркнутый текст. Полностью название показывает
           подсказка браузера. */}
       <div
-        className="sticky left-0 z-10 flex min-w-0 flex-col justify-center bg-surface px-3"
+        className="sticky left-0 z-10 -my-1.5 flex min-w-0 flex-col justify-center bg-surface px-3"
         style={{ gridColumn: 1, gridRow: `1 / span ${height}` }}
       >
         <span className="truncate text-sm leading-tight font-medium" title={row.title}>
@@ -146,12 +157,14 @@ function Bars({ row, dates, columns, onHint }: BarsProps) {
         )}
       </div>
 
-      {/* Подложка дней: выходные затенены, чтобы колонки читались без линий. */}
+      {/* Подложка дней: линия слева у каждого и затенённые выходные. Отступ
+          строки перекрыт отрицательным полем, иначе линия рвалась бы между
+          машинами и до числа в шапке её было бы не довести взглядом. */}
       {dates.map((date, index) => (
         <div
           key={date}
           aria-hidden
-          className={isWeekend(date) ? 'bg-surface-soft' : ''}
+          className={`-my-1.5 border-l border-line ${isWeekend(date) ? 'bg-surface-soft' : ''}`}
           style={{ gridColumn: index + 2, gridRow: `1 / span ${height}` }}
         />
       ))}
@@ -174,7 +187,7 @@ function Bars({ row, dates, columns, onHint }: BarsProps) {
             <button
               key={span.key}
               type="button"
-              className={`mx-px h-full ${edges} ${MARK_CLASS[span.kind]} transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-fg focus-visible:outline-none`}
+              className={`mx-px h-full min-w-0 overflow-hidden text-center text-[11px] leading-none font-semibold tracking-tight whitespace-nowrap tabular-nums ${edges} ${MARK_CLASS[span.kind]} ${MARK_OUTLINE} transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-fg focus-visible:outline-none`}
               style={{ gridColumn: `${start + 2} / span ${length}`, gridRow: laneIndex + 1 }}
               aria-label={`${MARK_LABEL[span.kind]}: ${span.title}, ${span.when}`}
               onMouseEnter={(event) => show(span, event.currentTarget)}
@@ -194,7 +207,9 @@ function Bars({ row, dates, columns, onHint }: BarsProps) {
                   show(span, event.currentTarget);
                 }
               }}
-            />
+            >
+              {span.tripId !== null && (compact ? span.tripId : `#${span.tripId}`)}
+            </button>
           );
         }),
       )}
@@ -367,7 +382,7 @@ export function CalendarScreen() {
                   return (
                     <div
                       key={date}
-                      className={`py-2 text-center text-xs whitespace-nowrap ${
+                      className={`border-l border-line py-2 text-center text-xs whitespace-nowrap ${
                         isToday
                           ? 'font-semibold text-brand-text'
                           : isWeekend(date)
@@ -392,6 +407,7 @@ export function CalendarScreen() {
                     row={row}
                     dates={dates}
                     columns={columns}
+                    compact={span === 'month'}
                     onHint={setHint}
                   />
                 ))
@@ -407,6 +423,7 @@ export function CalendarScreen() {
                     row={row}
                     dates={dates}
                     columns={columns}
+                    compact={span === 'month'}
                     onHint={setHint}
                   />
                 ))
@@ -417,7 +434,7 @@ export function CalendarScreen() {
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-fg-soft">
             {(Object.keys(MARK_LABEL) as SpanKind[]).map((kind) => (
               <span key={kind} className="inline-flex items-center gap-1.5">
-                <span className={`inline-block size-2.5 rounded-full ${MARK_CLASS[kind]}`} aria-hidden />
+                <span className={`inline-block size-3 rounded-sm ${MARK_CLASS[kind]} ${MARK_OUTLINE}`} aria-hidden />
                 {MARK_LABEL[kind]}
               </span>
             ))}
@@ -486,12 +503,13 @@ function DayList({ data }: DayListProps) {
                   className="flex w-full items-start gap-2 rounded-md px-1 py-1 text-left text-sm enabled:hover:bg-surface-soft"
                 >
                   <span
-                    className={`mt-1.5 inline-block size-2 shrink-0 rounded-full ${MARK_CLASS[span.kind]}`}
+                    className={`mt-1 inline-block size-3 shrink-0 rounded-sm ${MARK_CLASS[span.kind]} ${MARK_OUTLINE}`}
                     aria-hidden
                   />
                   <span className="min-w-0">
                     <span className="block">{span.title}</span>
                     <span className="block text-fg-soft">
+                      {span.tripId !== null && `${MARK_LABEL[span.kind]} · `}
                       {span.when}
                       {span.detail && ` · ${span.detail}`}
                     </span>
@@ -524,9 +542,10 @@ function HintBox({ hint }: { hint: Hint }) {
       style={{ left: x, top: hint.y - 8 }}
     >
       <p className="flex items-center gap-1.5 font-medium">
-        <span className={`inline-block size-2 shrink-0 rounded-full ${MARK_CLASS[span.kind]}`} aria-hidden />
+        <span className={`inline-block size-3 shrink-0 rounded-sm ${MARK_CLASS[span.kind]} ${MARK_OUTLINE}`} aria-hidden />
         {span.title}
       </p>
+      {span.tripId !== null && <p className="mt-0.5">{capitalize(MARK_LABEL[span.kind])}</p>}
       <p className="mt-0.5 text-fg-soft">{span.when}</p>
       {span.detail && <p className="mt-0.5 text-fg-soft">{span.detail}</p>}
     </div>

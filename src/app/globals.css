@@ -36,12 +36,21 @@
   --bad: #fdf3f4;
   --bad-fg: #b10e1c;
   --bad-line: #eeacb2;
-  /* Метки занятости в календаре: насыщенные, потому что это сплошная заливка
-     полосы, а не фон под текстом. Тона --ok/--warn/--bad для этого не годятся:
-     они светлые подложки. */
-  --mark-busy: #5b5fc7;
-  --mark-repair: #c8a200;
-  --mark-away: #c4314b;
+  /* Полосы календаря: заливка и цвет номера на ней. docs — ждёт финотдел,
+     keys — ждёт ключи, trip — в поездке, done — завершена. Завершённая темнее
+     --surface-soft, иначе теряется на затенённом выходном. */
+  --mark-docs: #fef0b8;
+  --mark-docs-fg: #6c4a00;
+  --mark-keys: #c9f2dc;
+  --mark-keys-fg: #0b5a3c;
+  --mark-trip: #d3e4fd;
+  --mark-trip-fg: #1e40af;
+  --mark-done: #d6d8dd;
+  --mark-done-fg: #3f4451;
+  --mark-repair: #fdc08a;
+  --mark-repair-fg: #7c2d12;
+  --mark-away: #fbcdd6;
+  --mark-away-fg: #9f1239;
 }
 
 /* Классы Tailwind ссылаются на переменные выше, а не на их значения, поэтому
@@ -65,9 +74,18 @@
   --color-bad: var(--bad);
   --color-bad-fg: var(--bad-fg);
   --color-bad-line: var(--bad-line);
-  --color-mark-busy: var(--mark-busy);
+  --color-mark-docs: var(--mark-docs);
+  --color-mark-docs-fg: var(--mark-docs-fg);
+  --color-mark-keys: var(--mark-keys);
+  --color-mark-keys-fg: var(--mark-keys-fg);
+  --color-mark-trip: var(--mark-trip);
+  --color-mark-trip-fg: var(--mark-trip-fg);
+  --color-mark-done: var(--mark-done);
+  --color-mark-done-fg: var(--mark-done-fg);
   --color-mark-repair: var(--mark-repair);
+  --color-mark-repair-fg: var(--mark-repair-fg);
   --color-mark-away: var(--mark-away);
+  --color-mark-away-fg: var(--mark-away-fg);
 
   /* Шрифт Teams. Берём системный, а не из сети: вкладка грузится в iframe,
      и лишний запрос к шрифтам задерживает первый кадр. */
@@ -101,9 +119,18 @@
     --bad: #4b1113;
     --bad-fg: #f1707b;
     --bad-line: #6e292c;
-    --mark-busy: #7579eb;
-    --mark-repair: #e0c060;
-    --mark-away: #f1707b;
+    --mark-docs: #5c4a00;
+    --mark-docs-fg: #ffe28a;
+    --mark-keys: #14532d;
+    --mark-keys-fg: #a7f3d0;
+    --mark-trip: #1e3a8a;
+    --mark-trip-fg: #cfe0ff;
+    --mark-done: #565656;
+    --mark-done-fg: #f0f0f0;
+    --mark-repair: #8a3d0c;
+    --mark-repair-fg: #ffdfc2;
+    --mark-away: #7f1d3a;
+    --mark-away-fg: #fecdd3;
   }
 }
 
@@ -128,9 +155,18 @@
   --bad: #4b1113;
   --bad-fg: #f1707b;
   --bad-line: #6e292c;
-  --mark-busy: #7579eb;
-  --mark-repair: #e0c060;
-  --mark-away: #f1707b;
+  --mark-docs: #5c4a00;
+  --mark-docs-fg: #ffe28a;
+  --mark-keys: #14532d;
+  --mark-keys-fg: #a7f3d0;
+  --mark-trip: #1e3a8a;
+  --mark-trip-fg: #cfe0ff;
+  --mark-done: #565656;
+  --mark-done-fg: #f0f0f0;
+  --mark-repair: #8a3d0c;
+  --mark-repair-fg: #ffdfc2;
+  --mark-away: #7f1d3a;
+  --mark-away-fg: #fecdd3;
 }
 
 /* Высокая контрастность: чёрный фон, белые границы, жёлтый акцент — так эта
@@ -156,11 +192,20 @@
   --bad: #000000;
   --bad-fg: #ff8c8c;
   --bad-line: #ffffff;
-  /* В контрастной теме полутонов нет, а три метки различать всё равно надо:
-     жёлтый, голубой и розовый — те цвета, которыми это делает сам Teams. */
-  --mark-busy: #ffff01;
-  --mark-repair: #1aebff;
-  --mark-away: #ff8c8c;
+  /* В контрастной теме полутонов нет, а метки различать всё равно надо:
+     яркая заливка и чёрный номер на ней. */
+  --mark-docs: #ffff01;
+  --mark-docs-fg: #000000;
+  --mark-keys: #3ff23f;
+  --mark-keys-fg: #000000;
+  --mark-trip: #1aebff;
+  --mark-trip-fg: #000000;
+  --mark-done: #c0c0c0;
+  --mark-done-fg: #000000;
+  --mark-repair: #ff9d3c;
+  --mark-repair-fg: #000000;
+  --mark-away: #ff9ecb;
+  --mark-away-fg: #000000;
 }
 
 body {

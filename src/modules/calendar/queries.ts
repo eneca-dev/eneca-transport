@@ -1,13 +1,14 @@
 import 'server-only';
 
 import { getDb } from '@/config/supabase';
-import { formatPeriod } from '@/lib/datetime';
+import { formatMoment, formatPeriod } from '@/lib/datetime';
 import { REASON_LABEL } from '@/modules/drivers/queries';
 import { minskDayBounds, toMinskDate } from '@/modules/trips/booking';
 
-import { capitalize, clip, dateRange, datesBetween } from './spans';
+import { capitalize, clip, dateRange, datesBetween, lastTripDay, tripKind } from './spans';
 
 import type { UnavailabilityReason } from '@/modules/drivers/queries';
+import type { SpanKind } from './spans';
 
 /**
  * Календарь занятости (Э6): машины и водители по дням.
@@ -16,15 +17,12 @@ import type { UnavailabilityReason } from '@/modules/drivers/queries';
  * поездкой #127». Так календарь рисует многодневную занятость одной полосой,
  * а не повторяет одну и ту же подпись в каждой клетке.
  *
- * Подписи в отрезке нет: цвет говорит, что это, а подробности показываются
- * подсказкой. Слово «ремонт» в клетке шириной в два символа всё равно не
- * читается, зато занимает всю колонку.
+ * Цвет говорит, чего ждёт поездка, номер на полосе — какая это заявка,
+ * остальное показывается подсказкой.
  *
  * Занятость считается по минским суткам: поездка с 23:00 до 01:00 занимает два
  * дня, и в календаре должна быть видна в оба.
  */
-
-export type SpanKind = 'trip' | 'repair' | 'away';
 
 export interface CalendarSpan {
   key: string;
@@ -76,6 +74,11 @@ interface TripRow {
   id: number;
   starts_at: string;
   ends_at: string;
+  status: string;
+  needs_documents: boolean;
+  docs_ready_at: string | null;
+  docs_recheck_required: boolean;
+  keys_returned_at: string | null;
   route: string;
   car_id: string | null;
   driver_id: string | null;
@@ -100,7 +103,8 @@ interface AwayRow {
 }
 
 const TRIP_SELECT =
-  'id, starts_at, ends_at, route, car_id, driver_id, cars(model, plate), drivers(full_name)';
+  'id, starts_at, ends_at, status, needs_documents, docs_ready_at, docs_recheck_required, ' +
+  'keys_returned_at, route, car_id, driver_id, cars(model, plate), drivers(full_name)';
 
 export async function loadCalendar(since: string, until: string): Promise<CalendarData> {
   const db = getDb();
@@ -131,14 +135,16 @@ export async function loadCalendar(since: string, until: string): Promise<Calend
     throw new Error(`Не удалось прочитать справочники: ${(cars.error ?? drivers.error)!.message}`);
   }
 
-  // Занимают календарь только живые брони: черновиков нет, отменённые и
-  // закрытые не занимают машину.
+  // Закрытые тоже показываем, серым: иначе поездка пропадает из календаря в
+  // момент приёма ключей, и её ищут. Отменённых и черновиков нет.
+  // Второе условие — для вернувшихся позже срока: по плану такая поездка
+  // кончилась до начала периода, а машина стояла занятой уже в нём.
   const trips = await db
     .from('trips')
     .select(TRIP_SELECT)
-    .in('status', ['booked', 'docs_ready', 'in_trip'])
+    .in('status', ['booked', 'docs_ready', 'in_trip', 'closed'])
     .lt('starts_at', to.toISOString())
-    .gte('ends_at', from.toISOString())
+    .or(`ends_at.gte."${from.toISOString()}",keys_returned_at.gte."${from.toISOString()}"`)
     .order('starts_at')
     .returns<TripRow[]>();
 
@@ -190,7 +196,16 @@ export async function loadCalendar(since: string, until: string): Promise<Calend
   };
 
   for (const trip of trips.data ?? []) {
-    const bounds = clip(toMinskDate(new Date(trip.starts_at)), toMinskDate(new Date(trip.ends_at)), dates);
+    const kind = tripKind(trip);
+    const returnedAt =
+      kind === 'done' && trip.keys_returned_at ? new Date(trip.keys_returned_at) : null;
+    const firstDay = toMinskDate(new Date(trip.starts_at));
+    const lastDay = lastTripDay(
+      firstDay,
+      toMinskDate(new Date(trip.ends_at)),
+      returnedAt && toMinskDate(returnedAt),
+    );
+    const bounds = clip(firstDay, lastDay, dates);
 
     if (!bounds) {
       continue;
@@ -201,12 +216,14 @@ export async function loadCalendar(since: string, until: string): Promise<Calend
 
     const span: CalendarSpan = {
       key: `trip-${trip.id}`,
-      kind: 'trip',
+      kind,
       tripId: trip.id,
       repair: null,
       ...bounds,
-      title: trip.route,
-      when: formatPeriod(new Date(trip.starts_at), new Date(trip.ends_at)),
+      title: `#${trip.id} · ${trip.route}`,
+      when:
+        formatPeriod(new Date(trip.starts_at), new Date(trip.ends_at)) +
+        (returnedAt ? `, вернули ${formatMoment(returnedAt)}` : ''),
       detail: `${car} · ${driver}`,
     };
 

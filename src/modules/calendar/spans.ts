@@ -14,6 +14,46 @@ import { minskDayBounds, toMinskDate } from '@/modules/trips/booking';
  * порядок совпадает с календарным, и разбирать их в `Date` не нужно.
  */
 
+/**
+ * Что показывает полоса: этап поездки, ремонт или отсутствие водителя.
+ * Порядок ключей в подписях экрана — порядок легенды.
+ */
+export type SpanKind = 'docs' | 'keys' | 'trip' | 'done' | 'repair' | 'away';
+
+interface TripStage {
+  status: string;
+  needs_documents: boolean;
+  docs_ready_at: string | null;
+  docs_recheck_required: boolean;
+}
+
+/**
+ * Чего ждёт поездка — это и есть цвет полосы.
+ *
+ * `needs_documents` проверяется раньше отметок о документах: у поездки по
+ * Минску `docs_recheck_required` тоже бывает поднят, но финотдел её не ждёт.
+ */
+export function tripKind(trip: TripStage): SpanKind {
+  if (trip.status === 'closed') return 'done';
+  if (trip.status === 'in_trip') return 'trip';
+  if (trip.needs_documents && (trip.docs_ready_at === null || trip.docs_recheck_required)) {
+    return 'docs';
+  }
+  return 'keys';
+}
+
+/**
+ * Последний день, который поездка занимает в календаре.
+ *
+ * У закрытой это день фактического возврата: машину вернули раньше срока — она
+ * уже свободна, и серая полоса до планового дня показывала бы обратное. Раньше
+ * первого дня полоса не кончается: ключи могли вернуть ещё до начала брони.
+ */
+export function lastTripDay(firstDay: string, plannedDay: string, returnedDay: string | null): string {
+  if (returnedDay === null) return plannedDay;
+  return returnedDay < firstDay ? firstDay : returnedDay;
+}
+
 /** Все минские даты от начала до конца включительно. */
 export function datesBetween(since: string, until: string): string[] {
   const dates: string[] = [];
