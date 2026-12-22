@@ -1,15 +1,17 @@
 import 'server-only';
 
-import { cardK9, cardK10, cardK11 } from '@/lib/bots/cards';
+import { cardK9, cardK10, cardK11, cardK19 } from '@/lib/bots/cards';
 import { sendCard } from '@/lib/bots/teamsSender';
 import { getDb } from '@/config/supabase';
 import { listEmployeesByRole } from '@/modules/employees/queries';
 import { deliverOnce } from '@/modules/notifications/outbox';
 
+import { mileageExcess, mileageLimitText } from './mileageCheck';
+
 import type { TripCardData } from '@/lib/bots/cards';
 import type { ReturnActor } from './returnService';
 
-/** Уведомления вокруг возврата: К9 автору, К10 и К11 в АХО. */
+/** Уведомления вокруг возврата: К9 автору, К10 и К11 в АХО, К19 в АХО и рецепцию. */
 
 interface TripRow {
   id: number;
@@ -24,6 +26,8 @@ interface TripRow {
   odometer_start_km: number | null;
   odometer_end_km: number | null;
   distance_km: number | null;
+  needs_documents: boolean;
+  keys_issued_at: string | null;
   cars: { plate: string; model: string } | null;
   drivers: { full_name: string } | null;
   employees: { entra_oid: string; display_name: string } | null;
@@ -31,7 +35,7 @@ interface TripRow {
 
 const SELECT =
   'id, starts_at, ends_at, route, contract, purpose, author_id, condition_ok, return_note, ' +
-  'odometer_start_km, odometer_end_km, distance_km, ' +
+  'odometer_start_km, odometer_end_km, distance_km, needs_documents, keys_issued_at, ' +
   'cars(plate, model), drivers(full_name), ' +
   'employees!trips_author_id_fkey(entra_oid, display_name)';
 
@@ -161,6 +165,76 @@ export async function notifyAhoRemark(tripId: number, actor: ReturnActor): Promi
     tripId,
     isRemark ? 'remark' : 'note',
     cardK10(loaded.data, who, text, isRemark),
+  );
+}
+
+/**
+ * К19: пробег за поездку больше обычного — АХО и рецепции.
+ *
+ * Проверка та же, что в форме возврата (`mileageCheck`). Тому, кто вносил,
+ * карточка не нужна: он видел предупреждение на экране. Сотрудницы рецепции
+ * состоят и в АХО — получатели склеиваются, чтобы карточка не пришла дважды.
+ */
+export async function notifyMileageTooHigh(tripId: number, actor: ReturnActor): Promise<void> {
+  const loaded = await loadTrip(tripId);
+
+  if (!loaded || loaded.trip.odometer_end_km === null || loaded.trip.odometer_start_km === null) {
+    return;
+  }
+
+  const { trip } = loaded;
+  const startKm = loaded.trip.odometer_start_km;
+  const endKm = loaded.trip.odometer_end_km;
+  const excess = mileageExcess(
+    {
+      odometerStartKm: startKm,
+      odometerEndKm: endKm,
+      keysIssuedAt: trip.keys_issued_at,
+      needsDocuments: trip.needs_documents,
+    },
+    new Date(),
+  );
+
+  if (!excess) {
+    return;
+  }
+
+  const [aho, reception] = await Promise.all([
+    listEmployeesByRole('aho'),
+    listEmployeesByRole('reception'),
+  ]);
+  const exceptId = 'employeeId' in actor ? actor.employeeId : undefined;
+  const recipients = new Map(
+    [...aho, ...reception]
+      .filter((person) => person.id !== exceptId)
+      .map((person) => [person.id, person]),
+  );
+
+  const card = cardK19(
+    loaded.data,
+    await actorName(actor),
+    startKm,
+    endKm,
+    mileageLimitText(excess, trip.needs_documents),
+  );
+
+  // В ключе — значение: исправили на другое, но тоже большое — новый случай,
+  // о нём стоит сообщить; повторная запись того же числа — нет.
+  await Promise.all(
+    [...recipients.values()].map((person) =>
+      deliverOnce(
+        {
+          template: 'K19',
+          channel: 'teams',
+          tripId,
+          recipient: { employeeId: person.id },
+          dedupeKey: `K19:trip:${tripId}:km:${endKm}:employee:${person.id}`,
+          // По нему повтор решает, не исправили ли показание (`outbox`).
+          payload: { odometerEndKm: endKm },
+        },
+        () => sendCard(person.id, person.entraOid, card),
+      ),
+    ),
   );
 }
 

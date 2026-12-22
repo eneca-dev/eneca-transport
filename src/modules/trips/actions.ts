@@ -1,12 +1,13 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
+import { after } from 'next/server';
 import { z } from 'zod';
 
 import { getDb } from '@/config/supabase';
 import { AccessError, requireEmployee, requireRole } from '@/lib/auth/currentEmployee';
-import { searchEmployees } from '@/modules/employees/queries';
 
+import { canViewTrip } from './access';
 import { ASSIGNED_DRIVER_CONFIRMATION } from './assignment';
 import { fromMinskInput } from './booking';
 import { listCarOptions, listDriverOptions, unavailableResourceMessage } from './availability';
@@ -28,7 +29,6 @@ import { getTripCard, getTripDriverId, listMyTrips } from './queries';
 import { submitReturn } from './returnService';
 
 import type { ActionResult } from '@/lib/types';
-import type { EmployeeOption } from '@/modules/employees/queries';
 import type { CarOption, DriverOption } from './availability';
 import type { TripCard, TripListItem } from './queries';
 
@@ -92,7 +92,7 @@ export async function loadMyTrips(token: string): Promise<ActionResult<TripListI
   }
 }
 
-/** Карточка поездки. Видят автор, участники и АХО. */
+/** Карточка поездки. Кто её видит — `canViewTrip`. */
 export async function loadTripCard(
   token: string,
   tripId: number,
@@ -105,50 +105,13 @@ export async function loadTripCard(
       return { success: false, error: 'Поездка не найдена или недоступна.' };
     }
 
-    const allowed =
-      card.isAuthor ||
-      employee.roles.includes('aho') ||
-      card.participants.some((person) => person.employeeId === employee.id);
-
-    if (!allowed) {
+    if (!canViewTrip(employee, card)) {
       return { success: false, error: 'Поездка не найдена или недоступна.' };
     }
 
     return { success: true, data: card };
   } catch (error) {
     return failure(error, 'Не удалось открыть поездку.');
-  }
-}
-
-/** Поиск сотрудников для выбора участников на шаге 1. */
-export async function searchParticipants(
-  token: string,
-  query: string,
-): Promise<ActionResult<EmployeeOption[]>> {
-  try {
-    const employee = await requireEmployee(token);
-    const found = await searchEmployees(query);
-    // Автор уже в поездке, предлагать его участником незачем.
-    return { success: true, data: found.filter((person) => person.id !== employee.id) };
-  } catch (error) {
-    return failure(error, 'Не удалось найти сотрудников.');
-  }
-}
-
-/**
- * Поиск сотрудника, которому принадлежит заявка — для АХО и рецепции, когда
- * они бронируют машину по чужой просьбе. Доступ проверяется и тут, не только
- * скрытием поля в форме: запрос легко отправить и без него.
- */
-export async function searchAuthorCandidates(
-  token: string,
-  query: string,
-): Promise<ActionResult<EmployeeOption[]>> {
-  try {
-    await requireRole(token, 'aho', 'reception');
-    return { success: true, data: await searchEmployees(query) };
-  } catch (error) {
-    return failure(error, 'Не удалось найти сотрудников.');
   }
 }
 
@@ -311,15 +274,33 @@ export async function createTrip(
     }
 
     // Уведомления отправляются сразу, а не планировщиком: событие произошло.
-    // Ошибки доставки внутри не выбрасываются — бронь уже создана, и отменять
-    // её из-за недоставленной карточки нельзя.
-    await notifyTripBooked(tripId);
+    // `after` запускает их в этой же функции сразу после ответа — человек не
+    // ждёт 2–3 секунды, пока уйдут карточки, а карточки уходят так же немедленно.
+    // Ошибки доставки бронь не отменяют: она уже создана.
+    const needsDriver = data.needsDriver;
+    after(async () => {
+      // Человек видит карточку поездки раньше, чем ушли уведомления, и мог
+      // успеть её отменить — тогда «забронировано» уже неправда.
+      const { data: current } = await getDb()
+        .from('trips')
+        .select('status')
+        .eq('id', tripId)
+        .maybeSingle<{ status: string }>();
+      if (current?.status === 'cancelled') {
+        return;
+      }
 
-    if (data.needsDriver) {
-      await notifyDriverAssigned(tripId);
-    }
-
-    await notifyFinanceNewRequest(tripId);
+      const results = await Promise.allSettled([
+        notifyTripBooked(tripId),
+        needsDriver ? notifyDriverAssigned(tripId) : Promise.resolve(),
+        notifyFinanceNewRequest(tripId),
+      ]);
+      for (const result of results) {
+        if (result.status === 'rejected') {
+          console.error(`Поездка #${tripId}: уведомление о брони не отправлено`, result.reason);
+        }
+      }
+    });
 
     revalidatePath('/');
     revalidatePath(`/trips/${tripId}`);

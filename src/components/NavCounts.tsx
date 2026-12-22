@@ -1,10 +1,10 @@
 'use client';
 
 import { usePathname } from 'next/navigation';
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
 import { useTeamsAuth } from '@/components/TeamsAuth';
-import { loadNavCounts } from '@/modules/nav/actions';
+import { readApi } from '@/lib/readApi';
 
 import type { ReactNode } from 'react';
 import type { NavCounts } from '@/modules/nav/queries';
@@ -17,6 +17,9 @@ import type { NavCounts } from '@/modules/nav/queries';
  * разделами: после выдачи ключей или отметки документов число меняется, а
  * переход — естественный момент его обновить. Опроса по таймеру нет: лишние
  * запросы ради цифры, на которую смотрят раз в день, не нужны.
+ *
+ * Запрос — обычный GET, а не Server Action: действия одного клиента Next.js
+ * выполняет по очереди, и счётчики задерживали бы данные открытого экрана.
  *
  * Ошибку счётчиков наружу не показываем: это украшение полоски, а не работа.
  * Не посчиталось — точек просто нет.
@@ -42,12 +45,16 @@ export function NavCountsProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
 
   const [counts, setCounts] = useState<NavCounts | null>(null);
+  // Номер последнего запроса: при быстрых переходах ответы могут прийти не по
+  // порядку, и старый не должен затереть свежий.
+  const latest = useRef(0);
 
   const refresh = useCallback(() => {
+    const request = ++latest.current;
     void (async () => {
       try {
-        const result = await loadNavCounts(await getToken());
-        if (result.success) {
+        const result = await readApi<NavCounts>('/api/nav/counts', await getToken());
+        if (result.success && request === latest.current) {
           setCounts(result.data);
         }
       } catch {

@@ -358,6 +358,8 @@ export function ReceptionScreen() {
         <div className="mt-2">
           <ReturnForm
             odometerStartKm={trip.odometerStartKm}
+            needsDocuments={trip.needsDocuments}
+            keysIssuedAt={trip.keysIssuedAt}
             pending={pending}
             labels={{
               title: `Данные возврата · ${odometerFrom(trip)}`,

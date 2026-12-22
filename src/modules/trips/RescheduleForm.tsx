@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { BUTTON_GHOST, BUTTON_PRIMARY, FIELD } from '@/components/controls';
 import { DRIVER_TELEGRAM_ENABLED } from '@/config/app';
 
-import { toMinskDate } from './booking';
+import { shiftEndDate, toMinskDate } from './booking';
 
 import type { FormEvent } from 'react';
 import type { RescheduleFormInput } from './actions';
@@ -61,7 +61,12 @@ export function RescheduleForm({
               type="date"
               className={FIELD}
               value={startDate}
-              onChange={(event) => setStartDate(event.target.value)}
+              onChange={(event) => {
+                // Возврат сдвигается вместе с выездом — длительность та же.
+                const next = event.target.value;
+                setEndDate(shiftEndDate(endDate, startDate, next));
+                setStartDate(next);
+              }}
               aria-label="Дата выезда"
             />
             <input

@@ -183,7 +183,7 @@ interface PendingNotification {
 async function retryStillRelevant(row: PendingNotification): Promise<boolean> {
   if (row.trip_id === null) return true;
   const { data: trip, error } = await getDb().from('trips')
-    .select('status, docs_revision, docs_ready_at, docs_recheck_required, needs_documents, updated_at, driver_id, driver_assigned_at, driver_confirmation')
+    .select('status, docs_revision, docs_ready_at, docs_recheck_required, needs_documents, updated_at, driver_id, driver_assigned_at, driver_confirmation, odometer_end_km')
     .eq('id', row.trip_id).maybeSingle();
   if (error) throw error;
   if (!trip) return false;
@@ -194,6 +194,11 @@ async function retryStillRelevant(row: PendingNotification): Promise<boolean> {
   if (row.template === 'T1') {
     return trip.driver_id === row.recipient_driver && trip.driver_assigned_at === row.payload.driverAssignedAt
       && ['booked', 'docs_ready'].includes(trip.status) && trip.driver_confirmation === 'pending';
+  }
+  // К19 не устаревает от закрытия поездки: рецепция закрывает её тем же
+  // нажатием. Устаревает, только если показание исправили.
+  if (row.template === 'K19') {
+    return trip.odometer_end_km === row.payload.odometerEndKm;
   }
   return Date.parse(trip.updated_at) <= Date.parse(row.created_at);
 }
@@ -211,6 +216,7 @@ async function retryRecipientIsCurrent(row: PendingNotification): Promise<boolea
     }
     if (row.template === 'K15' && employee.roles.includes('aho')) return true;
     if (row.template === 'K18') return employee.roles.includes('reception');
+    if (row.template === 'K19') return employee.roles.includes('aho') || employee.roles.includes('reception');
     if (row.template === 'K12' && (employee.roles.includes('finance') || employee.roles.includes('reception'))) return true;
     if (row.trip_id === null) return true;
 

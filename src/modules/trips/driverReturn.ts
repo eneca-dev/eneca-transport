@@ -12,7 +12,7 @@ import {
   messageT5TooLow,
 } from '@/lib/bots/telegramMessages';
 
-import { notifyAhoOdometerTooLow, notifyAhoRemark } from './notifyReturn';
+import { notifyAhoOdometerTooLow, notifyAhoRemark, notifyMileageTooHigh } from './notifyReturn';
 import { tripLabelFrom, tripRef } from './tripLabel';
 
 import type { DriverTripLine } from '@/lib/bots/telegramMessages';
@@ -247,6 +247,13 @@ export async function acceptOdometer(
 
   if (readingError) {
     console.error(`Поездка #${trip.id}: показание не попало в историю`, readingError);
+  }
+
+  // Та же проверка, что во вкладке: большой пробег — К19 в АХО и рецепцию.
+  try {
+    await notifyMileageTooHigh(trip.id, { driverId });
+  } catch (notifyError) {
+    console.error(`Поездка #${trip.id}: К19 о большом пробеге не отправлена`, notifyError);
   }
 
   return {

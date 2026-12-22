@@ -2,14 +2,19 @@
 
 import { z } from 'zod';
 
-import { AccessError, requireRole } from '@/lib/auth/currentEmployee';
+import { AccessError, requireEmployee } from '@/lib/auth/currentEmployee';
 
 import { loadCalendar } from './queries';
 
 import type { ActionResult } from '@/lib/types';
 import type { CalendarData } from './queries';
 
-/** Календарь занятости (Э6). Только АХО. */
+/**
+ * Календарь занятости (Э6). Виден всем сотрудникам: по нему планируют выезды
+ * и находят, с кем договориться о машине. Подробности, которые нужны только
+ * для работы (примечания к ремонту, причина отсутствия водителя), видят АХО и
+ * рецепция — см. `staff` в `loadCalendar`.
+ */
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -30,7 +35,9 @@ export async function loadCalendarRange(
   input: CalendarRangeInput,
 ): Promise<ActionResult<CalendarData>> {
   try {
-    await requireRole(token, 'aho');
+    const employee = await requireEmployee(token);
+    const aho = employee.roles.includes('aho');
+    const staff = aho || employee.roles.includes('reception');
 
     const parsed = rangeSchema.safeParse(input);
     if (!parsed.success) {
@@ -39,7 +46,7 @@ export async function loadCalendarRange(
 
     return {
       success: true,
-      data: await loadCalendar(parsed.data.since, parsed.data.until),
+      data: await loadCalendar(parsed.data.since, parsed.data.until, { staff, aho }),
     };
   } catch (error) {
     if (error instanceof AccessError) {

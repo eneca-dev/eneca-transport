@@ -3,6 +3,7 @@
 import { BUTTON_PRIMARY, FIELD } from '@/components/controls';
 
 import { AuthorPicker } from './AuthorPicker';
+import { shiftEndDate } from './booking';
 import { ParticipantPicker } from './ParticipantPicker';
 
 import type { FormEvent } from 'react';
@@ -55,6 +56,15 @@ export function TripDetailsStep({
     onChange({ ...value, [key]: next });
   }
 
+  /** Возврат сдвигается вместе с выездом — длительность поездки та же. */
+  function setStartDate(next: string) {
+    onChange({
+      ...value,
+      startDate: next,
+      endDate: shiftEndDate(value.endDate, value.startDate, next),
+    });
+  }
+
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
     onNext();
@@ -70,7 +80,7 @@ export function TripDetailsStep({
               type="date"
               className={FIELD}
               value={value.startDate}
-              onChange={(event) => set('startDate', event.target.value)}
+              onChange={(event) => setStartDate(event.target.value)}
               aria-label="Дата выезда"
             />
             <input

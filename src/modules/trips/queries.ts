@@ -159,25 +159,28 @@ function toListItem(row: TripRow, viewerId: string): TripListItem {
 export async function listMyTrips(employeeId: string): Promise<TripListItem[]> {
   const db = getDb();
 
-  const { data: asParticipant, error: participantError } = await db
-    .from('trip_participants')
-    .select('trip_id')
-    .eq('employee_id', employeeId)
-    .returns<{ trip_id: number }[]>();
+  // Своё участие и свои заявки читаются одновременно — они друг от друга не зависят.
+  const [participation, own] = await Promise.all([
+    db
+      .from('trip_participants')
+      .select('trip_id')
+      .eq('employee_id', employeeId)
+      .returns<{ trip_id: number }[]>(),
+    db
+      .from('trips')
+      .select(TRIP_SELECT)
+      .eq('author_id', employeeId)
+      .neq('status', 'draft')
+      .order('starts_at', { ascending: false })
+      .returns<TripRow[]>(),
+  ]);
 
+  const { data: asParticipant, error: participantError } = participation;
   if (participantError) {
     throw new Error(`Не удалось прочитать участие: ${participantError.message}`);
   }
 
   const participantTripIds = (asParticipant ?? []).map((row) => row.trip_id);
-
-  const own = await db
-    .from('trips')
-    .select(TRIP_SELECT)
-    .eq('author_id', employeeId)
-    .neq('status', 'draft')
-    .order('starts_at', { ascending: false })
-    .returns<TripRow[]>();
 
   if (own.error) {
     throw new Error(`Не удалось прочитать поездки: ${own.error.message}`);
@@ -230,12 +233,28 @@ interface EventRow {
 export async function getTripCard(tripId: number, viewerId: string): Promise<TripCard | null> {
   const db = getDb();
 
-  const { data: trip, error } = await db
-    .from('trips')
-    .select(TRIP_SELECT)
-    .eq('id', tripId)
-    .maybeSingle<TripRow>();
+  // Три запроса независимы, поэтому идут одновременно: карточку открывают и
+  // перечитывают после каждого действия в ней.
+  const [tripResult, participantsResult, eventsResult] = await Promise.all([
+    db.from('trips').select(TRIP_SELECT).eq('id', tripId).maybeSingle<TripRow>(),
+    db
+      .from('trip_participants')
+      .select('employee_id, employees(display_name)')
+      .eq('trip_id', tripId)
+      .returns<ParticipantRow[]>(),
+    db
+      .from('trip_events')
+      .select(
+        'id, kind, payload, created_at, ' +
+          'employees!trip_events_actor_employee_fkey(display_name), ' +
+          'drivers!trip_events_actor_driver_fkey(full_name)',
+      )
+      .eq('trip_id', tripId)
+      .order('created_at')
+      .returns<EventRow[]>(),
+  ]);
 
+  const { data: trip, error } = tripResult;
   if (error) {
     throw new Error(`Не удалось прочитать поездку: ${error.message}`);
   }
@@ -243,27 +262,12 @@ export async function getTripCard(tripId: number, viewerId: string): Promise<Tri
     return null;
   }
 
-  const { data: participants, error: participantsError } = await db
-    .from('trip_participants')
-    .select('employee_id, employees(display_name)')
-    .eq('trip_id', tripId)
-    .returns<ParticipantRow[]>();
-
+  const { data: participants, error: participantsError } = participantsResult;
   if (participantsError) {
     throw new Error(`Не удалось прочитать участников: ${participantsError.message}`);
   }
 
-  const { data: events, error: eventsError } = await db
-    .from('trip_events')
-    .select(
-      'id, kind, payload, created_at, ' +
-        'employees!trip_events_actor_employee_fkey(display_name), ' +
-        'drivers!trip_events_actor_driver_fkey(full_name)',
-    )
-    .eq('trip_id', tripId)
-    .order('created_at')
-    .returns<EventRow[]>();
-
+  const { data: events, error: eventsError } = eventsResult;
   if (eventsError) {
     throw new Error(`Не удалось прочитать журнал: ${eventsError.message}`);
   }

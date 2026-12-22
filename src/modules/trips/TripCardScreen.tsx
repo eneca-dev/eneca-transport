@@ -639,6 +639,8 @@ export function TripCardScreen({ tripId }: TripCardScreenProps) {
         <div className="mt-4">
           <ReturnForm
             odometerStartKm={trip.odometerStartKm}
+            needsDocuments={trip.needsDocuments}
+            keysIssuedAt={trip.keysIssuedAt}
             current={
               correcting
                 ? {

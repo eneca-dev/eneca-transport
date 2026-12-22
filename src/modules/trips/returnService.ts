@@ -10,7 +10,13 @@ import { retireTripCards } from '@/modules/notifications/retire';
 import { lateReturnConflicts, lateReturnReason } from './bookingConflicts';
 import { alreadyEnteredReason, loadReturnAuthors } from './returnAuthor';
 import { notifyDriverTripClosed } from './notifyDriverReturn';
-import { notifyAhoOdometerTooLow, notifyAhoRemark, notifyTripClosed } from './notifyReturn';
+import { mileageWarning } from './mileageCheck';
+import {
+  notifyAhoOdometerTooLow,
+  notifyAhoRemark,
+  notifyMileageTooHigh,
+  notifyTripClosed,
+} from './notifyReturn';
 
 /**
  * Возврат поездки: показание одометра, состояние, примечание, приём ключей.
@@ -42,7 +48,7 @@ const returnSchema = z.object({
 export type ReturnInput = z.infer<typeof returnSchema>;
 
 export type ReturnOutcome =
-  | { ok: true }
+  | { ok: true; warning?: string }
   | { ok: false; reason: string };
 
 interface TripRow {
@@ -56,11 +62,13 @@ interface TripRow {
   ends_at: string;
   odometer_start_km: number | null;
   odometer_end_km: number | null;
+  needs_documents: boolean;
+  keys_issued_at: string | null;
 }
 
 const TRIP_SELECT =
   'id, status, car_id, author_id, driver_id, needs_driver, starts_at, ends_at, ' +
-  'odometer_start_km, odometer_end_km';
+  'odometer_start_km, odometer_end_km, needs_documents, keys_issued_at';
 
 /** Кто оформляет возврат: сотрудник во вкладке или водитель в Telegram. */
 export type ReturnActor = { employeeId: string } | { driverId: string };
@@ -222,6 +230,26 @@ export async function submitReturn(
     await notifyAhoRemark(tripId, { employeeId: actor.employeeId });
   }
 
+  // Большой пробег сохраняется, но АХО и рецепция узнают о нём сразу (К19):
+  // сверить с одометром проще, пока машина стоит у офиса.
+  const warning = mileageWarning(
+    {
+      odometerStartKm: trip.odometer_start_km,
+      odometerEndKm: input.odometerKm,
+      keysIssuedAt: trip.keys_issued_at,
+      needsDocuments: trip.needs_documents,
+    },
+    new Date(),
+  );
+  if (warning) {
+    // Показание уже записано: сбой рассылки не должен выглядеть как отказ.
+    try {
+      await notifyMileageTooHigh(tripId, { employeeId: actor.employeeId });
+    } catch (notifyError) {
+      console.error(`Поездка #${tripId}: К19 о большом пробеге не отправлена`, notifyError);
+    }
+  }
+
   // Показание передано — запрашивать его второй раз карточке К8 незачем.
   await retireTripCards(tripId, ['K8'], {
     title: 'Показание одометра принято',
@@ -240,7 +268,7 @@ export async function submitReturn(
     });
   }
 
-  return { ok: true };
+  return warning ? { ok: true, warning } : { ok: true };
 }
 
 /**

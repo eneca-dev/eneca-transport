@@ -1,12 +1,11 @@
 'use client';
 
-import { useCallback, useEffect, useState, useTransition } from 'react';
+import { useState } from 'react';
 import { Plus, X } from 'lucide-react';
 
-import { FIELD } from '@/components/controls';
 import { useTeamsAuth } from '@/components/TeamsAuth';
-
-import { searchParticipants } from './actions';
+import { useEmployeeDirectory } from '@/modules/employees/directory';
+import { EmployeeSearch } from '@/modules/employees/EmployeeSearch';
 
 import type { EmployeeOption } from '@/modules/employees/queries';
 
@@ -15,81 +14,25 @@ interface ParticipantPickerProps {
   onChange: (people: EmployeeOption[]) => void;
 }
 
-/** Найденное вместе с запросом, которому оно принадлежит. */
-interface Found {
-  query: string;
-  items: EmployeeOption[];
-}
-
-const EMPTY: Found = { query: '', items: [] };
-
 /**
  * Выбор участников поездки.
  *
- * Поиском, а не списком: в справочнике больше девятисот человек. Запрос уходит
- * после паузы в наборе — иначе на каждую букву шёл бы вызов сервера.
- *
- * Результат хранится вместе с запросом, по которому получен, и показывается
- * только если запрос всё ещё тот же. Так не нужно гасить прежние совпадения
- * из эффекта, и в поле никогда не висят ответы на старый запрос.
+ * Справочник начинает загружаться, как только форма открылась, а не по
+ * нажатию «добавить»: к тому моменту, как человек дойдёт до поля, он уже в
+ * браузере, и поиск отвечает сразу.
  */
 export function ParticipantPicker({ selected, onChange }: ParticipantPickerProps) {
-  const { getToken } = useTeamsAuth();
+  const { employee, getToken } = useTeamsAuth();
+  useEmployeeDirectory(getToken);
 
   const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const [found, setFound] = useState<Found>(EMPTY);
-  const [error, setError] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
-
-  const search = useCallback(
-    (text: string) => {
-      startTransition(async () => {
-        try {
-          const result = await searchParticipants(await getToken(), text);
-          if (result.success) {
-            setFound({ query: text, items: result.data });
-            setError(null);
-          } else {
-            setError(result.error);
-          }
-        } catch {
-          setError('Не удалось связаться с сервером.');
-        }
-      });
-    },
-    [getToken],
-  );
-
-  const text = query.trim();
-
-  useEffect(() => {
-    if (text.length < 2) {
-      return;
-    }
-    const timer = setTimeout(() => search(text), 300);
-    return () => clearTimeout(timer);
-  }, [text, search]);
 
   function add(person: EmployeeOption) {
     if (!selected.some((chosen) => chosen.id === person.id)) {
       onChange([...selected, person]);
     }
-    setQuery('');
-    setFound(EMPTY);
     setOpen(false);
   }
-
-  function close() {
-    setOpen(false);
-    setQuery('');
-    setFound(EMPTY);
-    setError(null);
-  }
-
-  const items = found.query === text ? found.items : [];
-  const available = items.filter((person) => !selected.some((chosen) => chosen.id === person.id));
-  const searching = pending || (text.length >= 2 && found.query !== text);
 
   return (
     <div>
@@ -124,56 +67,12 @@ export function ParticipantPicker({ selected, onChange }: ParticipantPickerProps
       </div>
 
       {open && (
-        <div className="mt-2">
-          <input
-            className={FIELD}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Фамилия или имя"
-            autoFocus
-          />
-
-          {error && <p className="mt-1 text-xs text-bad-fg">{error}</p>}
-
-          {text.length > 0 && text.length < 2 && (
-            <p className="mt-1 text-xs text-fg-soft">Введите хотя бы две буквы.</p>
-          )}
-
-          {searching && !error && <p className="mt-1 text-xs text-fg-soft">Ищу…</p>}
-
-          {!searching && !error && text.length >= 2 && available.length === 0 && (
-            <p className="mt-1 text-xs text-fg-soft">Никого не нашлось.</p>
-          )}
-
-          {available.length > 0 && (
-            <ul className="mt-1 divide-y divide-line overflow-hidden rounded-md border border-line bg-surface">
-              {available.map((person) => (
-                <li key={person.id}>
-                  <button
-                    type="button"
-                    onClick={() => add(person)}
-                    className="flex w-full flex-col items-start px-3 py-2 text-left transition-colors hover:bg-surface-soft"
-                  >
-                    <span className="text-sm">{person.displayName}</span>
-                    {(person.department ?? person.jobTitle) && (
-                      <span className="text-xs text-fg-soft">
-                        {[person.jobTitle, person.department].filter(Boolean).join(' · ')}
-                      </span>
-                    )}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          <button
-            type="button"
-            onClick={close}
-            className="mt-2 text-xs text-fg-soft underline underline-offset-2"
-          >
-            Закрыть поиск
-          </button>
-        </div>
+        <EmployeeSearch
+          // Автор уже в поездке, предлагать его участником незачем.
+          excludeIds={[employee.id, ...selected.map((person) => person.id)]}
+          onPick={add}
+          onClose={() => setOpen(false)}
+        />
       )}
     </div>
   );

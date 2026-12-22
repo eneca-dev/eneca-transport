@@ -915,6 +915,36 @@ export function cardK11(
 }
 
 /**
+ * К19: АХО и рецепции — пробег за поездку больше обычного.
+ *
+ * Значение сохранено: ошибиться могло и начальное показание, и запрет
+ * не дал бы сдать машину. Карточка — чтобы сверить с приборной панелью,
+ * пока машина на месте.
+ */
+export function cardK19(
+  trip: TripCardData,
+  enteredBy: string,
+  startKm: number,
+  endKm: number,
+  limitText: string,
+): unknown {
+  return buildCard({
+    title: `Большой пробег: ${trip.carLabel ?? '—'}`,
+    subtitle: subline(trip),
+    facts: [
+      { title: 'Внёс', value: enteredBy },
+      { title: 'При выдаче', value: `${startKm.toLocaleString('ru-RU')} км` },
+      { title: 'При возврате', value: `${endKm.toLocaleString('ru-RU')} км` },
+      { title: 'Пробег', value: `${(endKm - startKm).toLocaleString('ru-RU')} км — ${limitText}` },
+    ],
+    note:
+      'Значение сохранено. Сверьте его с одометром машины: если ошибка, до приёма ключей ' +
+      'его исправляет тот, кто вносил, после — АХО через «Исправить показание».',
+    actions: [{ kind: 'open', title: 'Открыть', tripId: trip.id }],
+  });
+}
+
+/**
  * К16: автору — к выезду нет подтверждённого водителя.
  *
  * Два решения: ехать самому или отменить. До выбора бронь автомобиля
@@ -964,7 +994,8 @@ export function cardK16(trip: TripCardData, driverState: string): unknown {
  * Переключить вкладку за человека бот не может: в Teams такого нет. Нажатие
  * на кнопку — единственный способ его туда перенести.
  *
- * Кнопок по ролям: у человека без роли две, у АХО пять. Больше шести Teams
+ * Кнопок по ролям: у человека без роли три, у АХО пять, и у всех ещё «Как
+ * пользоваться». Больше шести Teams
  * сворачивает в «…», поэтому разделы, до которых и так есть меню внутри
  * вкладки, здесь не повторяются.
  */
@@ -982,9 +1013,8 @@ export function cardWelcome(knownEmployee: boolean, roles: readonly string[]): u
   if (has('finance') || has('aho')) {
     actions.push({ kind: 'screen', title: 'Документы', screen: 'documents' });
   }
-  if (has('aho')) {
-    actions.push({ kind: 'screen', title: 'Календарь', screen: 'calendar' });
-  }
+  // Календарь открыт всем (решение 22.12): свободную машину человек смотрит сам.
+  actions.push({ kind: 'screen', title: 'Календарь', screen: 'calendar' });
 
   actions.push({ kind: 'screen', title: 'Как пользоваться', screen: 'help' });
 

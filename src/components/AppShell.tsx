@@ -34,7 +34,9 @@ interface NavItem {
 // Разделы добавляются по мере готовности экранов: мёртвых ссылок в меню нет.
 const NAV: NavItem[] = [
   { href: '/', label: 'Мои поездки', icon: Route, count: 'mine' },
-  { href: '/calendar', label: 'Календарь', icon: CalendarDays, roles: ['aho'] },
+  // Всем: по календарю сотрудники планируют выезды и видят, с кем
+  // договариваться о машине (решение 22.12).
+  { href: '/calendar', label: 'Календарь', icon: CalendarDays },
   {
     href: '/reception',
     label: 'Рецепция',

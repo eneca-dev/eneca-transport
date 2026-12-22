@@ -113,6 +113,48 @@ export async function searchEmployees(query: string, limit = 10): Promise<Employ
   }));
 }
 
+/** Сколько строк PostgREST отдаёт за запрос — больше Supabase молча обрежет. */
+const PAGE = 1000;
+
+/**
+ * Все действующие сотрудники — для поиска прямо в браузере.
+ *
+ * Около восьмисот человек, ~25 КБ после сжатия. Один запрос при открытии
+ * формы обходится дешевле, чем круг до сервера на каждую набранную букву:
+ * именно так поиск участников и тормозил. Читается страницами, чтобы рост
+ * справочника за тысячу не обрезал его без ошибки.
+ */
+export async function listActiveEmployees(): Promise<EmployeeOption[]> {
+  const rows: OptionRow[] = [];
+
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await getDb()
+      .from('employees')
+      .select('id, display_name, department, job_title')
+      .eq('is_active', true)
+      .order('display_name')
+      .order('id')
+      .range(from, from + PAGE - 1)
+      .returns<OptionRow[]>();
+
+    if (error) {
+      throw new Error(`Не удалось прочитать справочник сотрудников: ${error.message}`);
+    }
+
+    rows.push(...(data ?? []));
+    if (!data || data.length < PAGE) {
+      break;
+    }
+  }
+
+  return rows.map((row) => ({
+    id: row.id,
+    displayName: row.display_name,
+    department: row.department,
+    jobTitle: row.job_title,
+  }));
+}
+
 /** Сотрудники по списку идентификаторов — для показа уже выбранных участников. */
 export async function listEmployeesByIds(ids: string[]): Promise<EmployeeOption[]> {
   if (ids.length === 0) {

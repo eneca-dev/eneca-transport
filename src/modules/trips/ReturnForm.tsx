@@ -4,12 +4,17 @@ import { useState } from 'react';
 
 import { BUTTON_GHOST, BUTTON_PRIMARY, FIELD } from '@/components/controls';
 
+import { mileageWarning } from './mileageCheck';
+
 import type { FormEvent } from 'react';
 import type { ReturnFormInput } from './actions';
 
 interface ReturnFormProps {
   /** Начальное показание: подсказка, чтобы человек не перепутал цифры. */
   odometerStartKm: number | null;
+  /** Для проверки пробега: предел зависит от «Минск / область» и числа дней. */
+  needsDocuments: boolean;
+  keysIssuedAt: string | null;
   /**
    * Уже отправленный возврат. Задан — значит человек исправляет свои же
    * цифры: по требованиям до закрытия поездки это разрешено.
@@ -40,6 +45,8 @@ interface ReturnFormProps {
  */
 export function ReturnForm({
   odometerStartKm,
+  needsDocuments,
+  keysIssuedAt,
   current,
   pending,
   onSubmit,
@@ -57,9 +64,22 @@ export function ReturnForm({
     current?.fuelLiters != null ? String(current.fuelLiters) : '',
   );
   const [fuelPlace, setFuelPlace] = useState(current?.fuelPlace ?? '');
+  // Какое показание человек подтвердил как верное. Хранится само число, а не
+  // флаг: поменял цифры — подтверждение к новому значению не относится.
+  const [confirmedKm, setConfirmedKm] = useState<string | null>(null);
+
+  const warning =
+    odometer === ''
+      ? null
+      : mileageWarning(
+          { odometerStartKm, odometerEndKm: Number(odometer), keysIssuedAt, needsDocuments },
+          new Date(),
+        );
+  const needsConfirm = warning !== null && confirmedKm !== odometer;
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
+    if (needsConfirm) return;
     onSubmit({
       // Пустое поле — не ноль: иначе поездка закрылась бы с нулевым пробегом.
       odometerKm: odometer === '' ? Number.NaN : Number(odometer),
@@ -114,6 +134,22 @@ export function ReturnForm({
           'Начальное показание неизвестно — обратитесь в АХО.'
         )}
       </p>
+
+      {warning !== null && (
+        <div className="mt-2 rounded-md border border-line bg-warn p-2 text-xs text-warn-fg">
+          <p>{warning}</p>
+          <label className="mt-2 flex items-center gap-1.5 font-medium">
+            <input
+              type="checkbox"
+              checked={confirmedKm === odometer}
+              onChange={(event) => setConfirmedKm(event.target.checked ? odometer : null)}
+              className="accent-brand"
+            />
+            Сверил(а) с приборной панелью, показание верное
+          </label>
+          <p className="mt-1">АХО и рецепция получат уведомление о большом пробеге.</p>
+        </div>
+      )}
 
       <fieldset className="mt-4">
         <legend className={label}>Всё в порядке с машиной?</legend>
@@ -184,7 +220,7 @@ export function ReturnForm({
       </p>
 
       <div className="mt-4 flex gap-2">
-        <button type="submit" disabled={pending} className={BUTTON_PRIMARY}>
+        <button type="submit" disabled={pending || needsConfirm} className={BUTTON_PRIMARY}>
           {labels?.submit ?? (correcting ? 'Сохранить' : 'Отправить')}
         </button>
         <button type="button" onClick={onCancel} disabled={pending} className={BUTTON_GHOST}>

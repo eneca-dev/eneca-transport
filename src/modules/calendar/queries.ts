@@ -43,6 +43,8 @@ export interface CalendarSpan {
   when: string;
   /** Третья: машина и водитель, примечание ремонта, причина отсутствия. */
   detail: string | null;
+  /** Кто забронировал — у поездки; с ним договариваются о машине. */
+  author: string | null;
 }
 
 /** Ремонт целиком, а не срезанный по видимому периоду: для окна ремонта. */
@@ -70,6 +72,17 @@ export interface CalendarData {
   drivers: CalendarRow[];
 }
 
+/**
+ * Кто смотрит. Остальные сотрудники видят занятость, маршрут и автора, но не
+ * рабочие подробности: примечания к ремонту и причину отсутствия водителя.
+ */
+export interface CalendarViewer {
+  /** АХО и рецепция: подробности и переход в карточку поездки. */
+  staff: boolean;
+  /** Только АХО: переход к ремонту на вкладку «Машины». */
+  aho: boolean;
+}
+
 interface TripRow {
   id: number;
   starts_at: string;
@@ -84,6 +97,7 @@ interface TripRow {
   driver_id: string | null;
   cars: { model: string; plate: string } | null;
   drivers: { full_name: string } | null;
+  employees: { display_name: string } | null;
 }
 
 interface RepairRow {
@@ -104,9 +118,14 @@ interface AwayRow {
 
 const TRIP_SELECT =
   'id, starts_at, ends_at, status, needs_documents, docs_ready_at, docs_recheck_required, ' +
-  'keys_returned_at, route, car_id, driver_id, cars(model, plate), drivers(full_name)';
+  'keys_returned_at, route, car_id, driver_id, cars(model, plate), drivers(full_name), ' +
+  'employees!trips_author_id_fkey(display_name)';
 
-export async function loadCalendar(since: string, until: string): Promise<CalendarData> {
+export async function loadCalendar(
+  since: string,
+  until: string,
+  viewer: CalendarViewer,
+): Promise<CalendarData> {
   const db = getDb();
   const dates = datesBetween(since, until);
 
@@ -117,52 +136,52 @@ export async function loadCalendar(since: string, until: string): Promise<Calend
   const from = minskDayBounds(new Date(`${since}T12:00:00+03:00`)).from;
   const to = minskDayBounds(new Date(`${until}T12:00:00+03:00`)).to;
 
-  const cars = await db
-    .from('cars')
-    .select('id, plate, model, odometer_km')
-    .eq('is_active', true)
-    .order('plate')
-    .returns<{ id: string; plate: string; model: string; odometer_km: number | null }[]>();
-
-  const drivers = await db
-    .from('drivers')
-    .select('id, full_name')
-    .eq('is_active', true)
-    .order('full_name')
-    .returns<{ id: string; full_name: string }[]>();
+  // Запросы друг от друга не зависят — параллельно, а не по очереди: каждый
+  // лишний круг до базы человек ждёт при каждом листании недели.
+  const [cars, drivers, trips, repairs, away] = await Promise.all([
+    db
+      .from('cars')
+      .select('id, plate, model, odometer_km')
+      .eq('is_active', true)
+      .order('plate')
+      .returns<{ id: string; plate: string; model: string; odometer_km: number | null }[]>(),
+    db
+      .from('drivers')
+      .select('id, full_name')
+      .eq('is_active', true)
+      .order('full_name')
+      .returns<{ id: string; full_name: string }[]>(),
+    // Закрытые тоже показываем, серым: иначе поездка пропадает из календаря в
+    // момент приёма ключей, и её ищут. Отменённых и черновиков нет.
+    // Второе условие — для вернувшихся позже срока: по плану такая поездка
+    // кончилась до начала периода, а машина стояла занятой уже в нём.
+    db
+      .from('trips')
+      .select(TRIP_SELECT)
+      .in('status', ['booked', 'docs_ready', 'in_trip', 'closed'])
+      .lt('starts_at', to.toISOString())
+      .or(`ends_at.gte."${from.toISOString()}",keys_returned_at.gte."${from.toISOString()}"`)
+      .order('starts_at')
+      .returns<TripRow[]>(),
+    db
+      .from('car_repairs')
+      .select('id, car_id, since, until, note')
+      .or(`until.is.null,until.gte.${since}`)
+      .lte('since', until)
+      .order('since')
+      .returns<RepairRow[]>(),
+    db
+      .from('driver_unavailability')
+      .select('driver_id, since, until, reason, note')
+      .lte('since', until)
+      .gte('until', since)
+      .order('since')
+      .returns<AwayRow[]>(),
+  ]);
 
   if (cars.error || drivers.error) {
     throw new Error(`Не удалось прочитать справочники: ${(cars.error ?? drivers.error)!.message}`);
   }
-
-  // Закрытые тоже показываем, серым: иначе поездка пропадает из календаря в
-  // момент приёма ключей, и её ищут. Отменённых и черновиков нет.
-  // Второе условие — для вернувшихся позже срока: по плану такая поездка
-  // кончилась до начала периода, а машина стояла занятой уже в нём.
-  const trips = await db
-    .from('trips')
-    .select(TRIP_SELECT)
-    .in('status', ['booked', 'docs_ready', 'in_trip', 'closed'])
-    .lt('starts_at', to.toISOString())
-    .or(`ends_at.gte."${from.toISOString()}",keys_returned_at.gte."${from.toISOString()}"`)
-    .order('starts_at')
-    .returns<TripRow[]>();
-
-  const repairs = await db
-    .from('car_repairs')
-    .select('id, car_id, since, until, note')
-    .or(`until.is.null,until.gte.${since}`)
-    .lte('since', until)
-    .order('since')
-    .returns<RepairRow[]>();
-
-  const away = await db
-    .from('driver_unavailability')
-    .select('driver_id, since, until, reason, note')
-    .lte('since', until)
-    .gte('until', since)
-    .order('since')
-    .returns<AwayRow[]>();
 
   if (trips.error || repairs.error || away.error) {
     throw new Error(
@@ -225,6 +244,7 @@ export async function loadCalendar(since: string, until: string): Promise<Calend
         formatPeriod(new Date(trip.starts_at), new Date(trip.ends_at)) +
         (returnedAt ? `, вернули ${formatMoment(returnedAt)}` : ''),
       detail: `${car} · ${driver}`,
+      author: trip.employees?.display_name ?? null,
     };
 
     put(trip.car_id, span);
@@ -242,17 +262,20 @@ export async function loadCalendar(since: string, until: string): Promise<Calend
       key: `repair-${repair.id}`,
       kind: 'repair',
       tripId: null,
-      repair: {
-        id: repair.id,
-        carId: repair.car_id,
-        since: repair.since,
-        until: repair.until,
-        note: repair.note,
-      },
+      repair: viewer.aho
+        ? {
+            id: repair.id,
+            carId: repair.car_id,
+            since: repair.since,
+            until: repair.until,
+            note: repair.note,
+          }
+        : null,
       ...bounds,
       title: 'Ремонт',
       when: dateRange(repair.since, repair.until),
-      detail: repair.note,
+      detail: viewer.staff ? repair.note : null,
+      author: null,
     });
   }
 
@@ -269,9 +292,12 @@ export async function loadCalendar(since: string, until: string): Promise<Calend
       tripId: null,
       repair: null,
       ...bounds,
-      title: capitalize(REASON_LABEL[period.reason]),
+      // Отпуск это или больничный — дело АХО; остальным достаточно знать,
+      // что водителя в эти дни нет.
+      title: viewer.staff ? capitalize(REASON_LABEL[period.reason]) : 'Не работает',
       when: dateRange(period.since, period.until),
-      detail: period.note,
+      detail: viewer.staff ? period.note : null,
+      author: null,
     });
   }
 

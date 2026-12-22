@@ -134,33 +134,35 @@ export async function listCarOptions(
 ): Promise<CarOption[]> {
   const db = getDb();
 
-  const { data: cars, error } = await db
-    .from('v_cars')
-    .select('id, plate, model, odometer_km, comment')
-    .not('odometer_km', 'is', null)
-    .eq('is_active', true)
-    .order('plate')
-    .returns<CarRow[]>();
+  // Три запроса друг от друга не зависят — параллельно: шаг «Далее» ждёт один
+  // круг до базы, а не три подряд.
+  const [{ data: cars, error }, { data: repairs, error: repairsError }, conflicts] =
+    await Promise.all([
+      db
+        .from('v_cars')
+        .select('id, plate, model, odometer_km, comment')
+        .not('odometer_km', 'is', null)
+        .eq('is_active', true)
+        .order('plate')
+        .returns<CarRow[]>(),
+      // Ремонт пересекается с поездкой по дням: период хранится датами без
+      // времени, поэтому и сравнивается с минскими днями поездки.
+      db
+        .from('car_repairs')
+        .select('car_id, until, note')
+        .lte('since', toMinskDate(endsAt))
+        .or(`until.is.null,until.gte.${toMinskDate(startsAt)}`)
+        .order('since')
+        .returns<RepairRow[]>(),
+      loadConflicts(startsAt, endsAt, options),
+    ]);
 
   if (error) {
     throw new Error(`Не удалось прочитать машины: ${error.message}`);
   }
-
-  // Ремонт пересекается с поездкой по дням: период хранится датами без
-  // времени, поэтому и сравнивается с минскими днями поездки.
-  const { data: repairs, error: repairsError } = await db
-    .from('car_repairs')
-    .select('car_id, until, note')
-    .lte('since', toMinskDate(endsAt))
-    .or(`until.is.null,until.gte.${toMinskDate(startsAt)}`)
-    .order('since')
-    .returns<RepairRow[]>();
-
   if (repairsError) {
     throw new Error(`Не удалось прочитать ремонты: ${repairsError.message}`);
   }
-
-  const conflicts = await loadConflicts(startsAt, endsAt, options);
 
   const repairByCar = new Map<string, RepairRow>();
   for (const row of repairs ?? []) {
@@ -214,31 +216,31 @@ export async function listDriverOptions(
 ): Promise<DriverOption[]> {
   const db = getDb();
 
-  const { data: drivers, error } = await db
-    .from('v_drivers')
-    .select('id, full_name, telegram_linked')
-    .eq('is_active', true)
-    .order('full_name')
-    .returns<DriverRow[]>();
+  const [{ data: drivers, error }, { data: away, error: awayError }, conflicts] =
+    await Promise.all([
+      db
+        .from('v_drivers')
+        .select('id, full_name, telegram_linked')
+        .eq('is_active', true)
+        .order('full_name')
+        .returns<DriverRow[]>(),
+      // Периоды недоступности хранятся датами без времени, поэтому сравниваются с
+      // минским днём поездки, а не с днём по UTC.
+      db
+        .from('driver_unavailability')
+        .select('driver_id, until, reason')
+        .lte('since', toMinskDate(endsAt))
+        .gte('until', toMinskDate(startsAt))
+        .returns<AwayRow[]>(),
+      loadConflicts(startsAt, endsAt, options),
+    ]);
 
   if (error) {
     throw new Error(`Не удалось прочитать водителей: ${error.message}`);
   }
-
-  // Периоды недоступности хранятся датами без времени, поэтому сравниваются с
-  // минским днём поездки, а не с днём по UTC.
-  const { data: away, error: awayError } = await db
-    .from('driver_unavailability')
-    .select('driver_id, until, reason')
-    .lte('since', toMinskDate(endsAt))
-    .gte('until', toMinskDate(startsAt))
-    .returns<AwayRow[]>();
-
   if (awayError) {
     throw new Error(`Не удалось прочитать недоступность водителей: ${awayError.message}`);
   }
-
-  const conflicts = await loadConflicts(startsAt, endsAt, options);
 
   const awayByDriver = new Map((away ?? []).map((row) => [row.driver_id, row]));
   const busy = new Map<string, ConflictRow[]>();

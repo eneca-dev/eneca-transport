@@ -118,10 +118,12 @@ interface BarsProps {
   columns: string;
   /** Месяц: колонки узкие, номер пишется без решётки. */
   compact: boolean;
+  /** АХО и рецепция открывают поездку нажатием, остальные видят подсказку. */
+  canOpenTrips: boolean;
   onHint: (hint: Hint | null) => void;
 }
 
-function Bars({ row, dates, columns, compact, onHint }: BarsProps) {
+function Bars({ row, dates, columns, compact, canOpenTrips, onHint }: BarsProps) {
   const router = useRouter();
   const lanes = toLanes(row.spans);
   const height = Math.max(lanes.length, 1);
@@ -198,8 +200,9 @@ function Bars({ row, dates, columns, compact, onHint }: BarsProps) {
                 // Поездка и ремонт переносят на свой экран, как и везде в
                 // приложении — не окном поверх календаря. Остальное только
                 // показывает подсказку: на телефоне наведения нет, и нажатие
-                // единственный способ её увидеть.
-                if (span.tripId) {
+                // единственный способ её увидеть. Чужие заявки открывают
+                // только АХО и рецепция; ремонт приходит со ссылкой только АХО.
+                if (span.tripId && canOpenTrips) {
                   router.push(`/trips/${span.tripId}`);
                 } else if (span.repair) {
                   router.push(`/cars?car=${span.repair.carId}`);
@@ -226,7 +229,10 @@ function SectionTitle({ children }: { children: string }) {
 }
 
 export function CalendarScreen() {
-  const { getToken } = useTeamsAuth();
+  const { employee, getToken } = useTeamsAuth();
+  // Только для поведения нажатия: подробности, которых видеть не положено,
+  // сервер и так не присылает.
+  const canOpenTrips = employee.roles.includes('aho') || employee.roles.includes('reception');
 
   const [span, setSpan] = useState<Span>('week');
   const [anchor, setAnchor] = useState(() => new Date());
@@ -408,6 +414,7 @@ export function CalendarScreen() {
                     dates={dates}
                     columns={columns}
                     compact={span === 'month'}
+                    canOpenTrips={canOpenTrips}
                     onHint={setHint}
                   />
                 ))
@@ -424,6 +431,7 @@ export function CalendarScreen() {
                     dates={dates}
                     columns={columns}
                     compact={span === 'month'}
+                    canOpenTrips={canOpenTrips}
                     onHint={setHint}
                   />
                 ))
@@ -439,13 +447,15 @@ export function CalendarScreen() {
               </span>
             ))}
             <span>
-              Наведите на полосу — покажу подробности. Поездка и ремонт открываются нажатием.
+              {canOpenTrips
+                ? 'Наведите на полосу — покажу подробности. Поездка открывается нажатием.'
+                : 'Наведите или нажмите на полосу — покажу, кто забронировал.'}
             </span>
           </div>
         </>
       )}
 
-      {data && span === 'day' && <DayList data={data} />}
+      {data && span === 'day' && <DayList data={data} canOpenTrips={canOpenTrips} />}
 
       {hint && <HintBox hint={hint} />}
     </section>
@@ -464,9 +474,10 @@ export function CalendarScreen() {
  */
 interface DayListProps {
   data: CalendarData;
+  canOpenTrips: boolean;
 }
 
-function DayList({ data }: DayListProps) {
+function DayList({ data, canOpenTrips }: DayListProps) {
   const router = useRouter();
   const rows = [...data.cars, ...data.drivers].filter((row) => row.spans.length > 0);
 
@@ -492,9 +503,9 @@ function DayList({ data }: DayListProps) {
               <li key={span.key}>
                 <button
                   type="button"
-                  disabled={span.tripId === null && span.repair === null}
+                  disabled={!(span.tripId !== null && canOpenTrips) && span.repair === null}
                   onClick={() => {
-                    if (span.tripId !== null) {
+                    if (span.tripId !== null && canOpenTrips) {
                       router.push(`/trips/${span.tripId}`);
                     } else if (span.repair) {
                       router.push(`/cars?car=${span.repair.carId}`);
@@ -513,6 +524,9 @@ function DayList({ data }: DayListProps) {
                       {span.when}
                       {span.detail && ` · ${span.detail}`}
                     </span>
+                    {span.author && (
+                      <span className="block text-fg-soft">Забронировал(а): {span.author}</span>
+                    )}
                   </span>
                 </button>
               </li>
@@ -548,6 +562,7 @@ function HintBox({ hint }: { hint: Hint }) {
       {span.tripId !== null && <p className="mt-0.5">{capitalize(MARK_LABEL[span.kind])}</p>}
       <p className="mt-0.5 text-fg-soft">{span.when}</p>
       {span.detail && <p className="mt-0.5 text-fg-soft">{span.detail}</p>}
+      {span.author && <p className="mt-0.5">Забронировал(а): {span.author}</p>}
     </div>
   );
 }

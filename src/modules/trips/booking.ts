@@ -135,3 +135,27 @@ export function toMinskDate(date: Date): string {
     parts.find((part) => part.type === type)?.value ?? '';
   return `${get('year')}-${get('month')}-${get('day')}`;
 }
+
+/** Полночь UTC для даты поля `YYYY-MM-DD`: дни считаются без часовых поясов. */
+function parseDay(day: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+    return null;
+  }
+  const time = Date.parse(`${day}T00:00:00Z`);
+  return Number.isNaN(time) ? null : time;
+}
+
+/**
+ * Дата возврата после смены даты выезда: сдвигается на столько же дней, и
+ * длительность поездки сохраняется. Пока одна из дат набрана не до конца,
+ * сдвигать не от чего — возврат остаётся прежним.
+ */
+export function shiftEndDate(endDate: string, prevStart: string, nextStart: string): string {
+  const end = parseDay(endDate);
+  const from = parseDay(prevStart);
+  const to = parseDay(nextStart);
+  if (end === null || from === null || to === null) {
+    return endDate;
+  }
+  return new Date(end + (to - from)).toISOString().slice(0, 10);
+}

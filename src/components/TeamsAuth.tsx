@@ -13,8 +13,8 @@ import type { Employee } from '@/modules/employees/queries';
  *
  * Токен не кэшируется и не кладётся в куку: Teams держит свой кэш, а кука в
  * iframe была бы сторонней — Safari и мобильный клиент её не отдают. Поэтому
- * `getToken()` каждый раз спрашивает Teams, а дальше токен передаётся первым
- * аргументом в Server Action.
+ * `getToken()` берёт токен у Teams (и держит его в памяти до истечения), а
+ * дальше токен передаётся первым аргументом в Server Action.
  */
 
 interface TeamsAuthValue {
@@ -23,6 +23,32 @@ interface TeamsAuthValue {
 }
 
 const TeamsAuthContext = createContext<TeamsAuthValue | null>(null);
+
+/**
+ * Подключение к Teams и последний токен — в памяти вкладки, не в хранилище.
+ *
+ * Каждое действие начинается с `getToken()`, и прежде оно каждый раз заново
+ * подключалось к Teams и просило токен через iframe: это заметная доля
+ * ожидания на каждом шаге формы. Токен живёт около часа; берём его повторно,
+ * пока до истечения больше пяти минут, — сервер всё равно проверяет подпись
+ * и срок при каждом вызове.
+ */
+let initialized: Promise<void> | null = null;
+let cached: { token: string; expiresAt: number } | null = null;
+
+const TOKEN_MARGIN_MS = 5 * 60 * 1000;
+
+/** Срок из поля `exp` токена. Подпись здесь не проверяется — это дело сервера. */
+function tokenExpiry(token: string): number | null {
+  try {
+    const part = token.split('.')[1];
+    const json = atob(part.replace(/-/g, '+').replace(/_/g, '/'));
+    const exp: unknown = JSON.parse(json).exp;
+    return typeof exp === 'number' ? exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
 
 export function useTeamsAuth(): TeamsAuthValue {
   const value = useContext(TeamsAuthContext);
@@ -45,8 +71,20 @@ export function TeamsAuthProvider({ children }: TeamsAuthProviderProps) {
   const [state, setState] = useState<State>({ stage: 'loading' });
 
   const getToken = useCallback(async () => {
-    await app.initialize();
-    return authentication.getAuthToken();
+    if (cached && cached.expiresAt - Date.now() > TOKEN_MARGIN_MS) {
+      return cached.token;
+    }
+    initialized ??= app.initialize();
+    try {
+      await initialized;
+    } catch (error) {
+      initialized = null;
+      throw error;
+    }
+    const token = await authentication.getAuthToken();
+    const expiresAt = tokenExpiry(token);
+    cached = expiresAt ? { token, expiresAt } : null;
+    return token;
   }, []);
 
   useEffect(() => {
