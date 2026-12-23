@@ -73,7 +73,9 @@ export function TripDetailsStep({
   return (
     <form onSubmit={handleSubmit}>
       <div className="grid gap-4 sm:grid-cols-2">
-        <fieldset>
+        {/* Пока по «Далее» идёт запрос занятости, даты не меняются: иначе шаг 2
+            показал бы занятость за прежние даты. */}
+        <fieldset disabled={pending}>
           <legend className={LABEL}>Выезд</legend>
           <div className="flex gap-2">
             <input
@@ -93,7 +95,7 @@ export function TripDetailsStep({
           </div>
         </fieldset>
 
-        <fieldset>
+        <fieldset disabled={pending}>
           <legend className={LABEL}>Возврат</legend>
           <div className="flex gap-2">
             <input

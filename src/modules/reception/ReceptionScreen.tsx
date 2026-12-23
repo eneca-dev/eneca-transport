@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useState, useTransition } from 'react';
+import { useCallback, useEffect, useRef, useState, useTransition } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 import {
@@ -16,6 +16,7 @@ import { useNavCounts } from '@/components/NavCounts';
 import { useTeamsAuth } from '@/components/TeamsAuth';
 import { APP_TIMEZONE, DRIVER_TELEGRAM_ENABLED } from '@/config/app';
 import { formatMoment, formatTime } from '@/lib/datetime';
+import { readScreen, writeScreen } from '@/lib/screenCache';
 import { ReturnForm } from '@/modules/trips/ReturnForm';
 import { toMinskDate } from '@/modules/trips/booking';
 import { tripLabelFrom } from '@/modules/trips/tripLabel';
@@ -229,7 +230,7 @@ interface OpenPanel {
 }
 
 export function ReceptionScreen() {
-  const { getToken } = useTeamsAuth();
+  const { employee, getToken } = useTeamsAuth();
   const { refresh } = useNavCounts();
 
   // Так же, как период по умолчанию в Э7: дата считается при первой отрисовке.
@@ -238,7 +239,17 @@ export function ReceptionScreen() {
   // а не станут относиться к другому дню.
   const [today] = useState(() => toMinskDate(new Date()));
   const [day, setDay] = useState(today);
-  const [data, setData] = useState<ReceptionDay | null>(null);
+  // Прошлый ответ за тот же день показывается сразу, пока перечитывается
+  // свежий. Кнопки на это время заблокированы (`pending`), так что нажать по
+  // устаревшему списку нельзя.
+  const cacheKey = useCallback(
+    (shown: string) => `reception:${employee.id}:${shown}`,
+    [employee.id],
+  );
+  const [loaded, setData] = useState<ReceptionDay | null>(null);
+  const shownDay = useRef(day);
+  // Свой день из кэша, пока его нет — прежний показанный.
+  const data = readScreen<ReceptionDay>(cacheKey(day)) ?? loaded;
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const [panel, setPanel] = useState<OpenPanel | null>(null);
@@ -264,12 +275,20 @@ export function ReceptionScreen() {
         try {
           const result = await action(await getToken());
           if (result.success) {
-            setData(result.data);
-            setError(null);
-            onSuccess?.();
+            writeScreen(cacheKey(result.data.day), result.data);
+            // Действие выполнено, даже если день уже перелистнули: метки
+            // пересчитываются и панель закрывается в любом случае.
             if (mutating) {
               refresh();
             }
+            onSuccess?.();
+            // Ответ за прежний день, пришедший после переключения, не должен
+            // подменить выбранный — он только остаётся в кэше.
+            if (result.data.day !== shownDay.current) {
+              return;
+            }
+            setData(result.data);
+            setError(null);
           } else {
             setError(result.error);
           }
@@ -278,16 +297,19 @@ export function ReceptionScreen() {
         }
       });
     },
-    [getToken, refresh],
+    [getToken, refresh, cacheKey],
   );
 
   useEffect(() => {
+    shownDay.current = day;
     run((token) => loadReceptionDay(token, day));
   }, [run, day]);
 
   // Кнопки показываются только на сегодняшнем дне, и только когда данные
   // действительно сегодняшние: иначе нажатие относилось бы к другому дню.
-  const live = data !== null && data.isToday && day === today;
+  // И только по свежему ответу сервера, а не по прошлому из кэша.
+  const live =
+    data !== null && data.isToday && day === today && loaded !== null && loaded.day === day;
 
   const isOpen = (kind: OpenPanel['kind'], trip: ReceptionTrip, place: string) =>
     panel !== null && panel.kind === kind && panel.tripId === trip.id && panel.place === place;
@@ -417,6 +439,7 @@ export function ReceptionScreen() {
             type="date"
             value={day}
             onChange={(event) => event.target.value && setDay(event.target.value)}
+            disabled={pending}
             className={`${FIELD} w-auto`}
             aria-label="Какой день показать"
           />
@@ -430,7 +453,12 @@ export function ReceptionScreen() {
             <ChevronRight className="size-4" aria-hidden />
           </button>
           {day !== today && (
-            <button type="button" onClick={() => setDay(today)} className={BUTTON_SECONDARY}>
+            <button
+              type="button"
+              onClick={() => setDay(today)}
+              disabled={pending}
+              className={BUTTON_SECONDARY}
+            >
               Сегодня
             </button>
           )}

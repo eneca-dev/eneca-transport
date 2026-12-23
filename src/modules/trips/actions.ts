@@ -115,37 +115,8 @@ export async function loadTripCard(
   }
 }
 
-/** Что свободно на выбранные даты — шаг 2. */
-export async function loadTripOptions(
-  token: string,
-  startDate: string,
-  startTime: string,
-  endDate: string,
-  endTime: string,
-): Promise<ActionResult<TripOptions>> {
-  try {
-    await requireEmployee(token);
-
-    const startsAt = fromMinskInput(startDate, startTime);
-    const endsAt = fromMinskInput(endDate, endTime);
-
-    if (!startsAt || !endsAt) {
-      return { success: false, error: 'Проверьте даты и время поездки.' };
-    }
-    if (endsAt <= startsAt) {
-      return { success: false, error: 'Возврат должен быть позже выезда.' };
-    }
-
-    const [cars, drivers] = await Promise.all([
-      listCarOptions(startsAt, endsAt),
-      listDriverOptions(startsAt, endsAt),
-    ]);
-
-    return { success: true, data: { cars, drivers } };
-  } catch (error) {
-    return failure(error, 'Не удалось проверить занятость.');
-  }
-}
+// Что свободно на выбранные даты (шаг 2) — GET `/api/trips/options`: форма
+// спрашивает его заранее, и в очередь Server Actions он вставать не должен.
 
 export interface CreatedTrip {
   tripId: number;

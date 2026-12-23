@@ -1,12 +1,13 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useState, useTransition } from 'react';
+import { useCallback, useEffect, useRef, useState, useTransition } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 import { BUTTON_SECONDARY } from '@/components/controls';
 import { useTeamsAuth } from '@/components/TeamsAuth';
 import { APP_TIMEZONE } from '@/config/app';
+import { readScreen, writeScreen } from '@/lib/screenCache';
 import { toMinskDate } from '@/modules/trips/booking';
 
 import { loadCalendarRange } from './actions';
@@ -236,18 +237,38 @@ export function CalendarScreen() {
 
   const [span, setSpan] = useState<Span>('week');
   const [anchor, setAnchor] = useState(() => new Date());
-  const [data, setData] = useState<CalendarData | null>(null);
+  // Прошлый ответ за тот же период показывается сразу, пока перечитывается
+  // свежий: при возврате на вкладку и при листании назад.
+  const cacheKey = useCallback(
+    (since: string, until: string) => `calendar:${employee.id}:${since}:${until}`,
+    [employee.id],
+  );
+  const [loaded, setData] = useState<CalendarData | null>(null);
+  // Последний запрошенный период: ответ за прежний, пришедший позже, не
+  // должен подменить показанный.
+  const wanted = useRef('');
   const [error, setError] = useState<string | null>(null);
   const [hint, setHint] = useState<Hint | null>(null);
   const [pending, startTransition] = useTransition();
 
   const range = rangeFor(span, anchor);
+  // Свой период из кэша, пока его нет — прежний показанный.
+  const data = readScreen<CalendarData>(cacheKey(range.since, range.until)) ?? loaded;
 
   const load = useCallback(
     (since: string, until: string) => {
+      const key = cacheKey(since, until);
+      wanted.current = key;
       startTransition(async () => {
         try {
           const result = await loadCalendarRange(await getToken(), { since, until });
+          if (result.success) {
+            writeScreen(key, result.data);
+          }
+          // Ответ за прежний период — ни данных, ни ошибки над текущим.
+          if (wanted.current !== key) {
+            return;
+          }
           if (result.success) {
             setData(result.data);
             setError(null);
@@ -255,11 +276,13 @@ export function CalendarScreen() {
             setError(result.error);
           }
         } catch {
-          setError('Не удалось связаться с сервером. Попробуйте ещё раз.');
+          if (wanted.current === key) {
+            setError('Не удалось связаться с сервером. Попробуйте ещё раз.');
+          }
         }
       });
     },
-    [getToken],
+    [getToken, cacheKey],
   );
 
   useEffect(() => {

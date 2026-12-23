@@ -15,6 +15,9 @@ import type { Employee } from '@/modules/employees/queries';
 
 type Handler<T> = (employee: Employee) => Promise<T>;
 
+/** Неверный запрос: текст показывается человеку как есть, ответ — 400. */
+export class RequestError extends Error {}
+
 export async function readAsEmployee<T>(
   request: Request,
   handler: Handler<T>,
@@ -37,6 +40,9 @@ export async function readAsEmployee<T>(
   } catch (error) {
     if (error instanceof AccessError) {
       return Response.json({ success: false, error: error.message }, { status: 403 });
+    }
+    if (error instanceof RequestError) {
+      return Response.json({ success: false, error: error.message }, { status: 400 });
     }
     console.error(failure, error);
     return Response.json({ success: false, error: failure }, { status: 500 });

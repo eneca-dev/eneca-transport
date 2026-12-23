@@ -7,6 +7,7 @@ import { Plus } from 'lucide-react';
 import { BADGE, BADGE_DOT, BUTTON_PRIMARY_SM, BUTTON_SECONDARY } from '@/components/controls';
 import { useNavCounts } from '@/components/NavCounts';
 import { useTeamsAuth } from '@/components/TeamsAuth';
+import { readScreen, writeScreen } from '@/lib/screenCache';
 import { RoleAttention } from '@/modules/nav/RoleAttention';
 
 import { loadMyTrips } from './actions';
@@ -109,7 +110,11 @@ export function MyTripsScreen() {
   const { employee, getToken } = useTeamsAuth();
   const { counts } = useNavCounts();
 
-  const [trips, setTrips] = useState<TripListItem[] | null>(null);
+  // Прошлый список показывается сразу, пока перечитывается свежий.
+  const cacheKey = `my-trips:${employee.id}`;
+  const [trips, setTrips] = useState<TripListItem[] | null>(() =>
+    readScreen<TripListItem[]>(cacheKey),
+  );
   const [error, setError] = useState<string | null>(null);
   const [allPast, setAllPast] = useState(false);
   const [, startTransition] = useTransition();
@@ -120,6 +125,7 @@ export function MyTripsScreen() {
         const result = await loadMyTrips(await getToken());
         if (result.success) {
           setTrips(result.data);
+          writeScreen(cacheKey, result.data);
           setError(null);
         } else {
           setError(result.error);
@@ -128,7 +134,7 @@ export function MyTripsScreen() {
         setError('Не удалось связаться с сервером. Попробуйте ещё раз.');
       }
     });
-  }, [getToken]);
+  }, [getToken, cacheKey]);
 
   useEffect(load, [load]);
 

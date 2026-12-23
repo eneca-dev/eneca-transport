@@ -7,6 +7,7 @@ import { BADGE, BADGE_DOT, BUTTON_PRIMARY_SM, BUTTON_SECONDARY } from '@/compone
 import { useNavCounts } from '@/components/NavCounts';
 import { useTeamsAuth } from '@/components/TeamsAuth';
 import { formatPeriod } from '@/lib/datetime';
+import { readScreen, writeScreen } from '@/lib/screenCache';
 import { tripLabelFrom } from '@/modules/trips/tripLabel';
 
 import { loadDocumentQueue, markDocsReady } from './actions';
@@ -15,10 +16,14 @@ import type { DocumentQueueItem } from './queries';
 
 /** Э5 «Очередь документов». Ведёт финотдел, видит и АХО. */
 export function DocumentsScreen({ requestedTrip }: { requestedTrip: number | null }) {
-  const { getToken } = useTeamsAuth();
+  const { employee, getToken } = useTeamsAuth();
   const { refresh } = useNavCounts();
 
-  const [queue, setQueue] = useState<DocumentQueueItem[] | null>(null);
+  // Прошлая очередь показывается сразу, пока перечитывается свежая.
+  const cacheKey = `documents:${employee.id}`;
+  const [queue, setQueue] = useState<DocumentQueueItem[] | null>(() =>
+    readScreen<DocumentQueueItem[]>(cacheKey),
+  );
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
@@ -33,6 +38,7 @@ export function DocumentsScreen({ requestedTrip }: { requestedTrip: number | nul
           const result = await action(await getToken());
           if (result.success) {
             setQueue(result.data);
+            writeScreen(cacheKey, result.data);
             setError(null);
             if (mutating) {
               refresh();
@@ -45,7 +51,7 @@ export function DocumentsScreen({ requestedTrip }: { requestedTrip: number | nul
         }
       });
     },
-    [getToken, refresh],
+    [getToken, refresh, cacheKey],
   );
 
   useEffect(() => {
